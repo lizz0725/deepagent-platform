@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import os
 import secrets
 from contextlib import asynccontextmanager
@@ -14,7 +15,7 @@ from uuid import uuid4
 
 from dotenv import load_dotenv
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from psycopg_pool import AsyncConnectionPool
@@ -318,6 +319,19 @@ async def conversation_messages(thread_id: str, user=Depends(_current_user)):
     return messages
 
 
+def _message_text(content: object) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            str(block.get("text", ""))
+            for block in content
+            if isinstance(block, dict)
+            and block.get("type") in {"text", "output_text"}
+        )
+    return "" if content is None else str(content)
+
+
 @app.post("/api/chat")
 async def chat(request: ChatRequest, user=Depends(_current_user)):
     runtime: Runtime = app.state.runtime
@@ -340,14 +354,32 @@ async def chat(request: ChatRequest, user=Depends(_current_user)):
             )
         await conn.commit()
 
-    result = await runtime.agent.ainvoke(
-        {"messages": [{"role": "user", "content": request.message}]},
-        config={"configurable": {"thread_id": thread_id}},
-        context=Context(user_id=user["id"]),
+    async def event_stream():
+        try:
+            async for chunk in runtime.agent.astream(
+                {"messages": [{"role": "user", "content": request.message}]},
+                config={"configurable": {"thread_id": thread_id}},
+                context=Context(user_id=user["id"]),
+                stream_mode="messages",
+                version="v2",
+            ):
+                if chunk.get("type") != "messages":
+                    continue
+                message, _metadata = chunk["data"]
+                if getattr(message, "type", None) != "AIMessageChunk":
+                    continue
+                text = _message_text(message.content)
+                if text:
+                    yield f"data: {json.dumps({'type': 'token', 'content': text}, ensure_ascii=False)}\n\n"
+            yield f"data: {json.dumps({'type': 'done', 'thread_id': thread_id}, ensure_ascii=False)}\n\n"
+        except Exception as exc:
+            yield f"data: {json.dumps({'type': 'error', 'content': str(exc)}, ensure_ascii=False)}\n\n"
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
-    message = result["messages"][-1]
-    content = message.content if isinstance(message.content, str) else str(message.content)
-    return {"thread_id": thread_id, "content": content}
 
 
 if __name__ == "__main__":

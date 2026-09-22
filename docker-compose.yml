@@ -1,0 +1,21 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: deepagent-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: deepagent
+      POSTGRES_USER: deepagent
+      POSTGRES_PASSWORD: deepagent
+    ports:
+      - "5432:5432"
+    volumes:
+      - deepagent-postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U deepagent -d deepagent"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  deepagent-postgres-data:

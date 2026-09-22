@@ -1,0 +1,88 @@
+# Deep Agent Demo
+
+一个使用国内 DeepSeek 模型、Deep Agents 本地工具和 LangChain 远程 MCP 的最小示例。
+模型初始化集中在 `models.py`，流式控制台封装在 `streaming.py`，其他模块可以直接 import 使用。
+
+## 初始化
+
+```bash
+uv venv .venv --python python3
+uv pip install --python .venv/bin/python -r requirements.txt
+```
+
+启动 PostgreSQL（Docker）：
+
+```bash
+docker compose up -d postgres
+# 查看状态
+docker compose ps
+# 停止服务（数据仍保留在 Docker volume）
+docker compose down
+```
+
+默认连接地址是 `postgresql://deepagent:deepagent@localhost:5432/deepagent`。
+也可以在 `.env` 中通过 `POSTGRES_URI` 覆盖。
+
+在 `.env` 中填写：
+
+```dotenv
+DEEPSEEK_API_KEY=你的真实DeepSeek_API_Key
+DEEPSEEK_MODEL=deepseek-chat
+```
+
+## 运行远程 MCP 连通性测试
+
+不需要 DeepSeek key：
+
+```bash
+.venv/bin/python deep_agent_demo.py --mcp-only
+```
+
+## 运行交互式 Demo
+
+```bash
+# 使用默认用户和默认会话
+.venv/bin/python deep_agent_demo.py
+
+# 指定用户和会话
+.venv/bin/python deep_agent_demo.py --user alice --thread-id alice-session-001
+```
+
+启动后可以持续输入问题，Agent 会以 token 流式输出回答。输入 `/quit` 或 `/exit` 退出。
+`--user` 决定长期记忆 namespace，`--thread-id` 决定 checkpointer 的会话线程；同一个 thread ID 会恢复同一段对话上下文。
+当前使用 PostgreSQL 保存 checkpointer 和 store：固定 `thread_id` 保留同一会话上下文，程序重启后仍可恢复。首次启动时会自动创建 LangGraph 所需的数据表。Agent 使用 `FilesystemBackend(root_dir=当前项目, virtual_mode=True)` 管理项目文件；项目文件仍然写入当前目录，不存入 PostgreSQL。
+
+Demo 包含：
+
+1. `project_status` 和 `add_numbers` 两个本地 LangChain 工具；
+2. `docs-langchain` 与 `reference-langchain` 两个远程 MCP 服务；
+3. 使用 `ChatDeepSeek` 驱动 `create_deep_agent`；
+4. 使用 PostgreSQL 持久化 checkpointer（会话状态）和 store（跨线程长期存储）。
+
+## 模块结构
+
+- `models.py`：集中初始化和导出模型，例如 `from models import deepseek_chat`；后续可继续添加其他模型实例。
+- `streaming.py`：`StreamingConversation` 流式问答工具类，负责 token 输出、会话上下文和退出命令；支持传入 LangGraph `config`。
+- `deep_agent_demo.py`：组装 Deep Agent、本地工具、MCP 服务和 PostgreSQL 持久化。
+- `docker-compose.yml`：启动本地 PostgreSQL，并通过 Docker volume 持久化数据。
+
+## PostgreSQL 管理
+
+```bash
+# 查看容器日志
+docker compose logs -f postgres
+# 进入 psql
+docker compose exec postgres psql -U deepagent -d deepagent
+# 删除容器和数据（谨慎）
+docker compose down -v
+```
+
+## PostgreSQL 为什么适合这个项目
+
+PostgreSQL 和 MySQL 都能做业务数据库；本项目选择 PostgreSQL 主要是因为 LangGraph 官方提供了成熟的 `PostgresSaver` 和 `PostgresStore`，可以直接保存复杂 JSON 状态和跨会话记忆。PostgreSQL 还拥有更强的 JSONB、事务、索引和扩展能力，后续接入向量检索或复杂查询更方便。MySQL 也完全可以用于业务系统，但在本项目中需要自行实现或寻找对应的 LangGraph 持久化适配层。
+
+## 仅测试 MCP
+
+```bash
+.venv/bin/python deep_agent_demo.py --mcp-only
+```

@@ -50,14 +50,14 @@ DEEPSEEK_MODEL=deepseek-chat
 
 启动后可以持续输入问题，Agent 会以 token 流式输出回答。输入 `/quit` 或 `/exit` 退出。
 `--user` 决定长期记忆 namespace，`--thread-id` 决定 checkpointer 的会话线程；同一个 thread ID 会恢复同一段对话上下文。
-当前使用 PostgreSQL 保存 checkpointer 和 store：固定 `thread_id` 保留同一会话上下文，程序重启后仍可恢复。首次启动时会自动创建 LangGraph 所需的数据表。Agent 使用 `FilesystemBackend(root_dir=当前项目, virtual_mode=True)` 管理项目文件；项目文件仍然写入当前目录，不存入 PostgreSQL。
+当前使用 PostgreSQL 保存 checkpointer 和 store：固定 `thread_id` 保留同一会话上下文，程序重启后仍可恢复。长期记忆按 `user_id` 隔离，并拆分为 `/memories/profile.md`、`preferences.md`、`facts.md` 和 `conversation-summary.md` 多个 key。首次启动时会自动创建 LangGraph 所需的数据表。Agent 使用 `FilesystemBackend(root_dir=当前项目, virtual_mode=True)` 管理项目文件；项目文件仍然写入当前目录，不存入 PostgreSQL。
 
 Demo 包含：
 
 1. `project_status` 和 `add_numbers` 两个本地 LangChain 工具；
 2. `docs-langchain` 与 `reference-langchain` 两个远程 MCP 服务；
 3. 使用 `ChatDeepSeek` 驱动 `create_deep_agent`；
-4. 使用 PostgreSQL 持久化 checkpointer（会话状态）和 store（跨线程长期存储）。
+4. 使用 PostgreSQL 持久化 checkpointer（会话状态）和 store（按 user_id 隔离的跨线程长期存储）；长期记忆按 profile、preferences、facts 和 conversation-summary 分文件保存。
 
 ## 模块结构
 

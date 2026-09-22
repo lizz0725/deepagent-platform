@@ -9,7 +9,7 @@ Run with:
 
 The default mode starts an interactive one-question/one-answer console.
 Long-term memory written by the agent under /memories/ is persisted to the
-PostgreSQL store (table: store_items) and survives across conversations.
+PostgreSQL store and survives across conversations.
 
 Memory is scoped per user: the store namespace is `(<user_id>, "memories")`,
 so different `--user` values get fully isolated memory files.
@@ -37,10 +37,15 @@ from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres import AsyncPostgresStore
 
 
-# Long-term memory file. Anything the agent writes here is routed to the
-# PostgreSQL store (table: store_items) and survives across conversations.
+# Long-term memory files. Each path becomes a separate key in the PostgreSQL
+# store, under the current user's namespace.
 MEMORY_DIR = "/memories/"
-MEMORY_PATH = f"{MEMORY_DIR}AGENTS.md"
+MEMORY_PATHS = [
+    f"{MEMORY_DIR}profile.md",
+    f"{MEMORY_DIR}preferences.md",
+    f"{MEMORY_DIR}facts.md",
+    f"{MEMORY_DIR}conversation-summary.md",
+]
 
 
 @dataclass
@@ -195,7 +200,7 @@ async def run_demo() -> None:
                 model=deepseek_chat,
                 tools=[project_status, add_numbers, *mcp_tools],
                 backend=backend,
-                memory=[MEMORY_PATH],
+                memory=MEMORY_PATHS,
                 context_schema=Context,
                 checkpointer=checkpointer,
                 store=store,
@@ -204,10 +209,13 @@ async def run_demo() -> None:
                     "本地工具用于项目状态和计算；回答 LangChain、LangGraph、"
                     "Deep Agents 问题时，必须优先使用 LangChain MCP 文档工具，"
                     "并明确说明信息来自哪个 MCP 服务。\n\n"
-                    f"长期记忆：{MEMORY_PATH} 是你的长期记忆文件，内容会跨对话保留。"
-                    "当用户透露了值得长期记住的偏好、事实或背景时，"
-                    f"用 edit_file 工具更新 {MEMORY_PATH}。"
-                    "不要记录一次性的、无关紧要的对话内容。"
+                    "长期记忆会跨对话保留，请按内容类型写入对应文件："
+                    f"{MEMORY_DIR}profile.md 保存用户身份、背景和基本资料；"
+                    f"{MEMORY_DIR}preferences.md 保存用户偏好、习惯和表达方式；"
+                    f"{MEMORY_DIR}facts.md 保存稳定且值得长期记住的事实；"
+                    f"{MEMORY_DIR}conversation-summary.md 保存重要的长期对话总结。"
+                    "当用户透露了值得长期记住的信息时，使用 edit_file 更新对应文件，"
+                    "不要把所有内容都写入同一个文件，也不要记录一次性的、无关紧要的内容。"
                 ),
             )
 

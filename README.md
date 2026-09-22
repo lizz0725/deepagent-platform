@@ -38,6 +38,18 @@ DEEPSEEK_MODEL=deepseek-chat
 .venv/bin/python deep_agent_demo.py --mcp-only
 ```
 
+## 运行 Web 对话页面
+
+先安装新增依赖并确保 PostgreSQL 已启动：
+
+```bash
+uv pip install --python .venv/bin/python -r requirements.txt
+docker compose up -d postgres
+.venv/bin/python web_app.py
+```
+
+然后打开 <http://127.0.0.1:8000>。首次使用点击“注册”，之后登录即可看到当前用户的会话历史。点击“＋”创建新会话，新会话会生成新的 `thread_id`；点击左侧历史会话则继续复用原来的 `thread_id`。长期记忆按登录用户的内部 `user_id` 隔离。
+
 ## 运行交互式 Demo
 
 ```bash
@@ -63,7 +75,9 @@ Demo 包含：
 
 - `models.py`：集中初始化和导出模型，例如 `from models import deepseek_chat`；后续可继续添加其他模型实例。
 - `streaming.py`：`StreamingConversation` 流式问答工具类，负责 token 输出、会话上下文和退出命令；支持传入 LangGraph `config`。
-- `deep_agent_demo.py`：组装 Deep Agent、本地工具、MCP 服务和 PostgreSQL 持久化。
+- `deep_agent_demo.py`：组装 Deep Agent、本地工具、MCP 服务和 PostgreSQL 持久化，保留命令行调试入口。
+- `web_app.py`：FastAPI Web 后端、演示登录、会话历史和对话接口。
+- `static/`：原生 HTML/CSS/JavaScript 前端页面。
 - `docker-compose.yml`：启动本地 PostgreSQL，并通过 Docker volume 持久化数据。
 
 ## PostgreSQL 管理

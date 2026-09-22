@@ -18,7 +18,7 @@ function renderConversations() {
 }
 function escapeHtml(s) { return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 async function loadConversations() { conversations = await api('/api/conversations'); renderConversations(); }
-function selectConversation(c) { currentThread = c.thread_id; $('chat-title').textContent = c.title; $('messages').innerHTML = '<div class="bubble agent">已选择该会话。继续发送消息即可恢复上下文。</div>'; renderConversations(); }
+async function selectConversation(c) { currentThread = c.thread_id; $('chat-title').textContent = c.title; $('messages').innerHTML = '<div class="bubble agent">正在加载会话...</div>'; renderConversations(); try { const messages = await api(`/api/conversations/${encodeURIComponent(c.thread_id)}/messages`); $('messages').innerHTML = ''; messages.forEach(m => addMessage(m.role, m.content)); } catch (e) { $('messages').innerHTML = ''; addMessage('agent', `加载失败：${e.message}`); } }
 async function login(path) { $('auth-error').textContent = ''; try { const user = await api(path, { method: 'POST', body: JSON.stringify({ username: $('username').value.trim(), password: $('password').value }) }); showApp(user); await loadConversations(); } catch (e) { $('auth-error').textContent = e.message; } }
 $('login').onclick = () => login('/api/login');
 $('register').onclick = () => login('/api/register');

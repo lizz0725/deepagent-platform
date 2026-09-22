@@ -281,6 +281,35 @@ async def new_conversation(request: NewConversationRequest | None = None, user=D
     return {"thread_id": thread_id, "title": title}
 
 
+@app.get("/api/conversations/{thread_id}/messages")
+async def conversation_messages(thread_id: str, user=Depends(_current_user)):
+    runtime: Runtime = app.state.runtime
+    async with runtime.pool.connection() as conn:
+        result = await conn.execute(
+            "SELECT 1 FROM app_conversations WHERE thread_id = %s AND user_id = %s",
+            (thread_id, user["id"]),
+        )
+        if not await result.fetchone():
+            raise HTTPException(status_code=404, detail="会话不存在")
+
+    snapshot = await runtime.agent.aget_state(
+        {"configurable": {"thread_id": thread_id}}
+    )
+    messages = []
+    for message in snapshot.values.get("messages", []):
+        if getattr(message, "type", None) not in {"human", "ai"}:
+            continue
+        content = message.content
+        if isinstance(content, list):
+            content = "".join(
+                str(block.get("text", ""))
+                for block in content
+                if isinstance(block, dict) and block.get("type") in {"text", "output_text"}
+            )
+        messages.append({"role": "user" if message.type == "human" else "agent", "content": str(content)})
+    return messages
+
+
 @app.post("/api/chat")
 async def chat(request: ChatRequest, user=Depends(_current_user)):
     runtime: Runtime = app.state.runtime

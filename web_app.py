@@ -53,8 +53,16 @@ class Runtime:
 
 
 class Credentials(BaseModel):
-    username: str = Field(min_length=1, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")
+    # Keep usernames flexible for a demo (Chinese names are allowed too).
+    username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=6, max_length=128)
+
+
+class LoginCredentials(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    # Login should return a normal 401 for a wrong/short password instead of
+    # rejecting the request before the endpoint runs.
+    password: str = Field(min_length=1, max_length=128)
 
 
 class ChatRequest(BaseModel):
@@ -218,7 +226,7 @@ async def _login_user(response: Response, user_id: str, username: str):
 
 
 @app.post("/api/login")
-async def login(credentials: Credentials, response: Response):
+async def login(credentials: LoginCredentials, response: Response):
     runtime: Runtime = app.state.runtime
     async with runtime.pool.connection() as conn:
         result = await conn.execute(

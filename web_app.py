@@ -16,6 +16,7 @@ from uuid import uuid4
 from dotenv import load_dotenv
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
 from fastapi.responses import FileResponse, StreamingResponse
+from langgraph.types import Command
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from psycopg_pool import AsyncConnectionPool
@@ -30,6 +31,7 @@ from deep_agent_demo import (
     MEMORY_PATHS,
     add_numbers,
     memory_namespace,
+    move_file,
     project_status,
 )
 from deepagents import create_deep_agent
@@ -73,6 +75,11 @@ class ChatRequest(BaseModel):
 
 class NewConversationRequest(BaseModel):
     title: str | None = Field(default=None, max_length=120)
+
+
+class ApprovalRequest(BaseModel):
+    thread_id: str
+    approved: bool
 
 
 def _password_hash(password: str, salt: bytes | None = None) -> str:
@@ -169,8 +176,9 @@ async def lifespan(app: FastAPI):
                 )
                 agent = create_deep_agent(
                     model=__import__("models").deepseek_chat,
-                    tools=[project_status, add_numbers, *mcp_tools],
+                    tools=[project_status, add_numbers, move_file, *mcp_tools],
                     backend=backend,
+                    interrupt_on={"delete": True, "move_file": True},
                     memory=MEMORY_PATHS,
                     context_schema=Context,
                     checkpointer=checkpointer,
@@ -355,24 +363,41 @@ async def chat(request: ChatRequest, user=Depends(_current_user)):
             )
         await conn.commit()
 
+    return _stream_response(
+        runtime,
+        {"messages": [{"role": "user", "content": request.message}]},
+        thread_id,
+        user["id"],
+    )
+
+
+def _stream_response(runtime: Runtime, payload: Any, thread_id: str, user_id: str) -> StreamingResponse:
     async def event_stream():
+        interrupted = False
         try:
             async for chunk in runtime.agent.astream(
-                {"messages": [{"role": "user", "content": request.message}]},
+                payload,
                 config={"configurable": {"thread_id": thread_id}},
-                context=Context(user_id=user["id"]),
-                stream_mode="messages",
+                context=Context(user_id=user_id),
+                stream_mode=["messages", "updates"],
                 version="v2",
             ):
-                if chunk.get("type") != "messages":
-                    continue
-                message, _metadata = chunk["data"]
-                if getattr(message, "type", None) != "AIMessageChunk":
-                    continue
-                text = _message_text(message.content)
-                if text:
-                    yield f"data: {json.dumps({'type': 'token', 'content': text}, ensure_ascii=False)}\n\n"
-            yield f"data: {json.dumps({'type': 'done', 'thread_id': thread_id}, ensure_ascii=False)}\n\n"
+                if chunk.get("type") == "messages":
+                    message, _metadata = chunk["data"]
+                    if getattr(message, "type", None) != "AIMessageChunk":
+                        continue
+                    text = _message_text(message.content)
+                    if text:
+                        yield f"data: {json.dumps({'type': 'token', 'content': text}, ensure_ascii=False)}\n\n"
+                elif chunk.get("type") == "updates":
+                    update = chunk.get("data", {})
+                    interrupts = update.get("__interrupt__", []) if isinstance(update, dict) else []
+                    for interrupt in interrupts:
+                        value = getattr(interrupt, "value", interrupt)
+                        interrupted = True
+                        yield f"data: {json.dumps({'type': 'approval', 'thread_id': thread_id, 'value': value}, ensure_ascii=False, default=str)}\n\n"
+            if not interrupted:
+                yield f"data: {json.dumps({'type': 'done', 'thread_id': thread_id}, ensure_ascii=False)}\n\n"
         except Exception as exc:
             yield f"data: {json.dumps({'type': 'error', 'content': str(exc)}, ensure_ascii=False)}\n\n"
 
@@ -380,6 +405,24 @@ async def chat(request: ChatRequest, user=Depends(_current_user)):
         event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/chat/resume")
+async def resume_chat(request: ApprovalRequest, user=Depends(_current_user)):
+    runtime: Runtime = app.state.runtime
+    async with runtime.pool.connection() as conn:
+        result = await conn.execute(
+            "SELECT 1 FROM app_conversations WHERE thread_id = %s AND user_id = %s",
+            (request.thread_id, user["id"]),
+        )
+        if not await result.fetchone():
+            raise HTTPException(status_code=404, detail="会话不存在")
+    return _stream_response(
+        runtime,
+        Command(resume={"decisions": [{"type": "approve" if request.approved else "reject"}]}),
+        request.thread_id,
+        user["id"],
     )
 
 

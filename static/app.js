@@ -34,40 +34,47 @@ async function sendMessage(text) {
   let queue = '';
   let rendered = '';
   let timer = null;
-  let resolveDrain;
-  const drained = new Promise(resolve => { resolveDrain = resolve; });
+  const waitForPaint = () => new Promise(resolve => {
+    const check = () => (queue || timer) ? setTimeout(check, 20) : resolve();
+    check();
+  });
   const paint = () => {
     if (!queue) {
       if (timer) { clearInterval(timer); timer = null; }
-      if (resolveDrain) { resolveDrain(); resolveDrain = null; }
       return;
     }
-    // Keep the update cadence high while avoiding one DOM render per token.
     const count = queue.length > 80 ? 3 : 1;
-    rendered += queue.slice(0, count);
-    queue = queue.slice(count);
-    assistant.dataset.raw = rendered;
-    assistant.innerHTML = renderMarkdown(rendered);
+    rendered += queue.slice(0, count); queue = queue.slice(count);
+    assistant.dataset.raw = rendered; assistant.innerHTML = renderMarkdown(rendered);
     $('messages').scrollTop = $('messages').scrollHeight;
   };
   const enqueue = (content) => { queue += content; if (!timer) timer = setInterval(paint, 20); };
-  const response = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: currentThread, message: text }) });
-  if (!response.ok || !response.body) throw new Error((await response.text()) || '流式请求失败');
-  const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
-  while (true) {
-    const { value, done } = await reader.read(); if (done) break;
-    buffer += decoder.decode(value, { stream: true });
-    const events = buffer.split('\n\n'); buffer = events.pop();
-    for (const event of events) {
-      const line = event.split('\n').find(item => item.startsWith('data: ')); if (!line) continue;
-      const data = JSON.parse(line.slice(6));
-      if (data.type === 'token') enqueue(data.content);
-      if (data.type === 'done') currentThread = data.thread_id;
-      if (data.type === 'error') throw new Error(data.content);
+  async function consume(response) {
+    if (!response.ok || !response.body) throw new Error((await response.text()) || '流式请求失败');
+    const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = '';
+    while (true) {
+      const { value, done } = await reader.read(); if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const events = buffer.split('\n\n'); buffer = events.pop();
+      for (const event of events) {
+        const line = event.split('\n').find(item => item.startsWith('data: ')); if (!line) continue;
+        const data = JSON.parse(line.slice(6));
+        if (data.type === 'token') enqueue(data.content);
+        if (data.type === 'done') currentThread = data.thread_id;
+        if (data.type === 'error') throw new Error(data.content);
+        if (data.type === 'approval') {
+          currentThread = data.thread_id || currentThread;
+          await waitForPaint();
+          const action = data.value?.action_requests?.[0];
+          const description = action?.description || 'Agent 请求执行文件操作';
+          const approved = window.confirm(`${description}\n\n是否允许执行？`);
+          await consume(await fetch('/api/chat/resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: currentThread, approved }) }));
+        }
+      }
     }
   }
-  if (!timer && resolveDrain) { resolveDrain(); resolveDrain = null; }
-  await drained;
+  await consume(await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: currentThread, message: text }) }));
+  await waitForPaint();
   await loadConversations(); const selected = conversations.find(c => c.thread_id === currentThread); if (selected) $('chat-title').textContent = selected.title;
 }
 async function login(path) { $('auth-error').textContent = ''; try { const user = await api(path, { method: 'POST', body: JSON.stringify({ username: $('username').value.trim(), password: $('password').value }) }); showApp(user); await loadConversations(); } catch (e) { $('auth-error').textContent = e.message; } }

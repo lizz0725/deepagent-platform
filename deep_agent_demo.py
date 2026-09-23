@@ -100,6 +100,32 @@ def add_numbers(left: float, right: float) -> str:
     return str(left + right)
 
 
+@tool
+def move_file(source: str, destination: str) -> str:
+    """Move a local project file; paths are virtual paths such as /notes.md."""
+    root = Path.cwd().resolve()
+
+    def resolve_local(path: str) -> Path:
+        if not path.startswith("/") or path == MEMORY_DIR or path.startswith(MEMORY_DIR):
+            raise ValueError("move_file 只允许操作本地项目文件，不能操作 /memories/。")
+        resolved = (root / path.lstrip("/")).resolve()
+        if resolved != root and root not in resolved.parents:
+            raise ValueError("文件路径必须位于当前项目目录内。")
+        return resolved
+
+    source_path = resolve_local(source)
+    destination_path = resolve_local(destination)
+    if not source_path.is_file():
+        raise FileNotFoundError(f"源文件不存在：{source}")
+    if destination_path.exists():
+        raise FileExistsError(f"目标文件已存在：{destination}")
+    if not destination_path.parent.is_dir():
+        raise FileNotFoundError(f"目标目录不存在，请先创建：{destination_path.parent}")
+
+    source_path.rename(destination_path)
+    return f"已移动：{source} -> {destination}"
+
+
 async def inspect_store(store: AsyncPostgresStore, user_id: str | None = None) -> None:
     """Print stored memories, optionally scoped to one user."""
     if user_id:

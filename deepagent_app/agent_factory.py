@@ -7,6 +7,7 @@ from typing import Any, Sequence
 
 from deepagents import create_deep_agent
 from deepagents.backends import CompositeBackend, FilesystemBackend, StoreBackend
+from deepagents.middleware.summarization import SummarizationMiddleware
 from langgraph.store.base import BaseStore
 from langgraph.checkpoint.base import BaseCheckpointSaver
 
@@ -18,6 +19,7 @@ from .agent_tools import (
     memory_namespace,
     move_file,
     project_status,
+    ThinkingModeMiddleware,
 )
 
 
@@ -36,10 +38,27 @@ def build_deep_agent(
         default=FilesystemBackend(root_dir=root, virtual_mode=True),
         routes={MEMORY_DIR: StoreBackend(namespace=memory_namespace)},
     )
+    summarization = SummarizationMiddleware(
+        model=model,
+        backend=backend,
+        trigger=[("tokens", 12_000), ("messages", 10)],
+        keep=("messages", 20),
+        trim_tokens_to_summarize=4_000,
+        summary_prompt=(
+            "请把以下历史对话压缩成可继续工作的中文摘要。必须保留："
+            "用户目标、已确认事实、关键决策、已完成操作、文件路径、工具结果、"
+            "未完成事项和限制条件。不要编造信息；如果某项没有内容就省略。"
+            "输出结构：\n"
+            "## 当前目标\n## 关键上下文\n## 已完成事项\n"
+            "## 文件与工具\n## 待办与限制\n\n"
+            "历史消息：\n{messages}"
+        ),
+    )
     return create_deep_agent(
         model=model,
         tools=[project_status, add_numbers, move_file, *mcp_tools],
         backend=backend,
+        middleware=[summarization, ThinkingModeMiddleware()],
         interrupt_on={"delete": True, "move_file": True},
         memory=MEMORY_PATHS,
         context_schema=Context,

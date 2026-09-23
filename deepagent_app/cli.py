@@ -47,7 +47,7 @@ async def run_demo() -> None:
         if args.mcp_only:
             return
 
-        from .models import deepseek_chat
+        from .models import deepseek_flash
         from .streaming import StreamingConversation
 
         database_uri = os.getenv(
@@ -65,7 +65,7 @@ async def run_demo() -> None:
                 return
 
             agent = build_deep_agent(
-                model=deepseek_chat,
+                model=deepseek_flash,
                 checkpointer=checkpointer,
                 store=store,
                 mcp_tools=mcp_tools,

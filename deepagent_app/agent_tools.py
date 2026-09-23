@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
+from typing import Any, Callable
 
+from langchain.agents.middleware import AgentMiddleware
+from langchain.agents.middleware.types import ModelRequest
 from langchain.tools import tool
 
 MEMORY_DIR = "/memories/"
@@ -25,9 +28,37 @@ MCP_CONFIG = {
 
 @dataclass
 class Context:
-    """Per-run context used to scope long-term memory."""
+    """Per-run context used to scope memory and choose thinking mode."""
 
     user_id: str
+    thinking: bool = False
+
+
+class ThinkingModeMiddleware(AgentMiddleware):
+    """Apply DeepSeek thinking mode per invocation without rebuilding the agent."""
+
+    @staticmethod
+    def _model(request: ModelRequest):
+        context = request.runtime.context
+        # Prefer the per-run configurable value passed directly to agent.astream.
+        runtime_config = getattr(request.runtime, "config", {}) or {}
+        configurable = runtime_config.get("configurable", {}) if isinstance(runtime_config, dict) else {}
+        if "thinking" in configurable:
+            enabled = bool(configurable["thinking"])
+        elif isinstance(context, dict):
+            enabled = bool(context.get("thinking", True))
+        else:
+            enabled = bool(getattr(context, "thinking", True))
+        # ChatDeepSeek supports this extra_body payload for both ainvoke and astream.
+        return request.model.bind(
+            extra_body={"thinking": {"type": "enabled" if enabled else "disabled"}}
+        )
+
+    def wrap_model_call(self, request, handler):
+        return handler(replace(request, model=self._model(request)))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(replace(request, model=self._model(request)))
 
 
 def memory_namespace(runtime) -> tuple[str, ...]:
@@ -88,4 +119,5 @@ __all__ = [
     "memory_namespace",
     "move_file",
     "project_status",
+    "ThinkingModeMiddleware",
 ]

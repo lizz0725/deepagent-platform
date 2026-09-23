@@ -24,6 +24,7 @@ from langchain.mcp import MCPAdapter
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres import AsyncPostgresStore
 
+from .models import deepseek_flash
 from .agent_factory import build_deep_agent
 from .agent_tools import Context, MCP_CONFIG
 
@@ -45,6 +46,7 @@ class Runtime:
     store: AsyncPostgresStore
 
 
+
 class Credentials(BaseModel):
     # Keep usernames flexible for a demo (Chinese names are allowed too).
     username: str = Field(min_length=1, max_length=64)
@@ -61,15 +63,17 @@ class LoginCredentials(BaseModel):
 class ChatRequest(BaseModel):
     thread_id: str | None = None
     message: str = Field(min_length=1, max_length=20_000)
-
-
-class NewConversationRequest(BaseModel):
-    title: str | None = Field(default=None, max_length=120)
+    thinking: bool = False
 
 
 class ApprovalRequest(BaseModel):
     thread_id: str
     approved: bool
+    thinking: bool = False
+
+
+class NewConversationRequest(BaseModel):
+    title: str | None = Field(default=None, max_length=120)
 
 
 def _password_hash(password: str, salt: bytes | None = None) -> str:
@@ -156,10 +160,8 @@ async def lifespan(app: FastAPI):
             ):
                 await checkpointer.setup()
                 await store.setup()
-                from .models import deepseek_chat
-
                 agent = build_deep_agent(
-                    model=deepseek_chat,
+                    model=deepseek_flash,
                     checkpointer=checkpointer,
                     store=store,
                     mcp_tools=mcp_tools,
@@ -287,30 +289,51 @@ async def conversation_messages(thread_id: str, user=Depends(_current_user)):
     )
     messages = []
     for message in snapshot.values.get("messages", []):
+        if _is_summary_message(message):
+            continue
         if getattr(message, "type", None) not in {"human", "ai"}:
             continue
-        content = message.content
-        if isinstance(content, list):
-            content = "".join(
-                str(block.get("text", ""))
-                for block in content
-                if isinstance(block, dict) and block.get("type") in {"text", "output_text"}
-            )
-        messages.append({"role": "user" if message.type == "human" else "agent", "content": str(content)})
+        reasoning, text = _message_parts_from_message(message)
+        messages.append({
+            "role": "user" if message.type == "human" else "agent",
+            "content": text,
+            "reasoning": reasoning,
+        })
     return messages
 
 
-def _message_text(content: object) -> str:
+def _is_summary_message(message: Any) -> bool:
+    if (getattr(message, "additional_kwargs", {}) or {}).get("lc_source") == "summarization":
+        return True
+    content = getattr(message, "content", "")
+    return isinstance(content, str) and content.startswith("Here is a summary of the conversation to date:")
+
+
+def _message_parts(content: object) -> tuple[str, str]:
+    """Return (reasoning, visible_text) from a model message content value."""
     if isinstance(content, str):
-        return content
+        return "", content
     if isinstance(content, list):
-        return "".join(
-            str(block.get("text", ""))
-            for block in content
-            if isinstance(block, dict)
-            and block.get("type") in {"text", "output_text"}
-        )
-    return "" if content is None else str(content)
+        reasoning: list[str] = []
+        text: list[str] = []
+        for block in content:
+            if not isinstance(block, dict):
+                continue
+            block_type = block.get("type")
+            value = block.get("reasoning", block.get("text", ""))
+            if block_type == "reasoning":
+                reasoning.append(str(value))
+            elif block_type in {"text", "output_text"}:
+                text.append(str(value))
+        return "".join(reasoning), "".join(text)
+    return "", "" if content is None else str(content)
+
+
+def _message_parts_from_message(message: Any) -> tuple[str, str]:
+    reasoning, text = _message_parts(message.content)
+    if not reasoning:
+        reasoning = str((getattr(message, "additional_kwargs", {}) or {}).get("reasoning_content", ""))
+    return reasoning, text
 
 
 @app.post("/api/chat")
@@ -340,29 +363,60 @@ async def chat(request: ChatRequest, user=Depends(_current_user)):
         {"messages": [{"role": "user", "content": request.message}]},
         thread_id,
         user["id"],
+        request.thinking,
     )
 
 
-def _stream_response(runtime: Runtime, payload: Any, thread_id: str, user_id: str) -> StreamingResponse:
+def _contains_summary_marker(value: Any) -> bool:
+    if isinstance(value, dict):
+        if value.get("lc_source") == "summarization":
+            return True
+        return any(_contains_summary_marker(item) for item in value.values())
+    if isinstance(value, (list, tuple)):
+        return any(_contains_summary_marker(item) for item in value)
+    if (getattr(value, "additional_kwargs", {}) or {}).get("lc_source") == "summarization":
+        return True
+    return False
+
+
+def _stream_response(
+    runtime: Runtime,
+    payload: Any,
+    thread_id: str,
+    user_id: str,
+    thinking: bool,
+) -> StreamingResponse:
+    agent = runtime.agent
     async def event_stream():
         interrupted = False
+        summary_notified = False
         try:
-            async for chunk in runtime.agent.astream(
+            async for chunk in agent.astream(
                 payload,
-                config={"configurable": {"thread_id": thread_id}},
-                context=Context(user_id=user_id),
+                config={"configurable": {"thread_id": thread_id, "thinking": thinking}},
+                context=Context(user_id=user_id, thinking=thinking),
                 stream_mode=["messages", "updates"],
                 version="v2",
+                extra_body={
+                    "thinking": {
+                        "type": "enabled" if thinking else "disabled"
+                    }
+                },
             ):
                 if chunk.get("type") == "messages":
                     message, _metadata = chunk["data"]
                     if getattr(message, "type", None) != "AIMessageChunk":
                         continue
-                    text = _message_text(message.content)
+                    reasoning, text = _message_parts_from_message(message)
+                    if reasoning:
+                        yield f"data: {json.dumps({'type': 'reasoning', 'content': reasoning}, ensure_ascii=False)}\n\n"
                     if text:
                         yield f"data: {json.dumps({'type': 'token', 'content': text}, ensure_ascii=False)}\n\n"
                 elif chunk.get("type") == "updates":
                     update = chunk.get("data", {})
+                    if not summary_notified and _contains_summary_marker(update):
+                        summary_notified = True
+                        yield f"data: {json.dumps({'type': 'summary', 'content': '已自动整理较早的对话内容'}, ensure_ascii=False)}\n\n"
                     interrupts = update.get("__interrupt__", []) if isinstance(update, dict) else []
                     for interrupt in interrupts:
                         value = getattr(interrupt, "value", interrupt)
@@ -395,6 +449,7 @@ async def resume_chat(request: ApprovalRequest, user=Depends(_current_user)):
         Command(resume={"decisions": [{"type": "approve" if request.approved else "reject"}]}),
         request.thread_id,
         user["id"],
+        request.thinking,
     )
 
 

@@ -33,7 +33,7 @@ from deep_agent_demo import (
     project_status,
 )
 from deepagents import create_deep_agent
-from deepagents.backends import CompositeBackend, FilesystemBackend, StateBackend, StoreBackend
+from deepagents.backends import CompositeBackend, FilesystemBackend, StoreBackend
 
 load_dotenv()
 
@@ -160,12 +160,11 @@ async def lifespan(app: FastAPI):
                 await checkpointer.setup()
                 await store.setup()
                 backend = CompositeBackend(
-                    default=StateBackend(),
+                    # Normal file paths are written to the project directory.
+                    # Only /memories/ is routed to PostgreSQL long-term memory.
+                    default=FilesystemBackend(root_dir=Path.cwd(), virtual_mode=True),
                     routes={
                         MEMORY_DIR: StoreBackend(namespace=memory_namespace),
-                        "/project/": FilesystemBackend(
-                            root_dir=Path.cwd(), virtual_mode=True
-                        ),
                     },
                 )
                 agent = create_deep_agent(
@@ -179,6 +178,8 @@ async def lifespan(app: FastAPI):
                     system_prompt=(
                         "你是一个 Deep Agent web assistant。优先使用工具而不是猜测。"
                         "回答 LangChain、LangGraph、Deep Agents 问题时，优先使用 MCP 文档工具。"
+                        "本地文件请直接使用项目内的虚拟路径，例如 /红楼梦索引.md；"
+                        "不要使用 /Users/... 之类的绝对路径。"
                         "长期记忆按类型写入 /memories/profile.md、preferences.md、facts.md "
                         "或 conversation-summary.md，不要把所有记忆写入同一个文件。"
                     ),

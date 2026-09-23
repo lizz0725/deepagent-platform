@@ -62,7 +62,7 @@ docker compose up -d postgres
 
 启动后可以持续输入问题，Agent 会以 token 流式输出回答。输入 `/quit` 或 `/exit` 退出。
 `--user` 决定长期记忆 namespace，`--thread-id` 决定 checkpointer 的会话线程；同一个 thread ID 会恢复同一段对话上下文。
-当前使用 PostgreSQL 保存 checkpointer 和 store：固定 `thread_id` 保留同一会话上下文，程序重启后仍可恢复。长期记忆按 `user_id` 隔离，并拆分为 `/memories/profile.md`、`preferences.md`、`facts.md` 和 `conversation-summary.md` 多个 key。首次启动时会自动创建 LangGraph 所需的数据表。Agent 使用 `FilesystemBackend(root_dir=当前项目, virtual_mode=True)` 管理项目文件；项目文件仍然写入当前目录，不存入 PostgreSQL。
+当前使用 PostgreSQL 保存 checkpointer 和 store：固定 `thread_id` 保留同一会话上下文，程序重启后仍可恢复。长期记忆按 `user_id` 隔离，并拆分为 `/memories/profile.md`、`preferences.md`、`facts.md` 和 `conversation-summary.md` 多个 key。首次启动时会自动创建 LangGraph 所需的数据表。Web 版 Agent 的普通路径使用 `FilesystemBackend` 写入当前项目目录；只有 `/memories/` 路径写入 PostgreSQL。创建本地文件时直接使用 `/文件名.md`，不要使用 `/Users/...` 绝对路径。
 
 Demo 包含：
 

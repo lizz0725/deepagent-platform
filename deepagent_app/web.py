@@ -35,6 +35,7 @@ DATABASE_URI = os.getenv(
     "postgresql://deepagent:deepagent@localhost:5432/deepagent",
 )
 SESSION_COOKIE = "deepagent_session"
+ADMIN_SESSION_COOKIE = "deepagent_admin_session"
 STATIC_DIR = Path(__file__).parent / "static"
 
 
@@ -72,8 +73,44 @@ class ApprovalRequest(BaseModel):
     thinking: bool = False
 
 
+class QuestionResponse(BaseModel):
+    thread_id: str
+    answer: dict[str, Any]
+    thinking: bool = False
+
+
 class NewConversationRequest(BaseModel):
     title: str | None = Field(default=None, max_length=120)
+
+
+class AdminLogin(BaseModel):
+    username: str
+    password: str
+
+
+class ModelConfigRequest(BaseModel):
+    provider: str
+    model_name: str
+    display_name: str
+    api_key_ref: str | None = None
+    config: dict[str, Any] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class McpConfigRequest(BaseModel):
+    name: str
+    transport: str
+    endpoint: str | None = None
+    command: str | None = None
+    args: list[str] = Field(default_factory=list)
+    tools: dict[str, bool] = Field(default_factory=dict)
+    enabled: bool = True
+
+
+class SkillConfigRequest(BaseModel):
+    name: str
+    path: str
+    enabled: bool = True
 
 
 def _password_hash(password: str, salt: bytes | None = None) -> str:
@@ -122,9 +159,74 @@ async def _setup_app_tables(pool: AsyncConnectionPool) -> None:
             );
             CREATE INDEX IF NOT EXISTS app_conversations_user_updated_idx
                 ON app_conversations(user_id, updated_at DESC);
+            CREATE TABLE IF NOT EXISTS admin_users (
+                id UUID PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE TABLE IF NOT EXISTS admin_sessions (
+                token_hash TEXT PRIMARY KEY,
+                admin_id UUID NOT NULL REFERENCES admin_users(id) ON DELETE CASCADE,
+                expires_at TIMESTAMPTZ NOT NULL DEFAULT now() + interval '7 days',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE TABLE IF NOT EXISTS admin_model_configs (
+                id UUID PRIMARY KEY,
+                provider TEXT NOT NULL,
+                model_name TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                api_key_ref TEXT,
+                config JSONB NOT NULL DEFAULT '{}'::jsonb,
+                enabled BOOLEAN NOT NULL DEFAULT true,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE TABLE IF NOT EXISTS admin_mcp_configs (
+                id UUID PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                transport TEXT NOT NULL,
+                endpoint TEXT,
+                command TEXT,
+                args JSONB NOT NULL DEFAULT '[]'::jsonb,
+                enabled BOOLEAN NOT NULL DEFAULT true,
+                tools JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
+            CREATE TABLE IF NOT EXISTS admin_skill_configs (
+                id UUID PRIMARY KEY,
+                name TEXT UNIQUE NOT NULL,
+                path TEXT UNIQUE NOT NULL,
+                enabled BOOLEAN NOT NULL DEFAULT true,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            );
             """
         )
+        admin_username = os.getenv("ADMIN_USERNAME")
+        admin_password = os.getenv("ADMIN_PASSWORD")
+        if admin_username and admin_password:
+            await conn.execute(
+                "INSERT INTO admin_users (id, username, password_hash) VALUES (%s, %s, %s) ON CONFLICT (username) DO NOTHING",
+                (uuid4(), admin_username, _password_hash(admin_password)),
+            )
         await conn.commit()
+
+
+async def _current_admin(session: str | None = Cookie(default=None, alias=ADMIN_SESSION_COOKIE)) -> dict[str, Any]:
+    runtime: Runtime = app.state.runtime
+    if not session:
+        raise HTTPException(status_code=401, detail="请先登录管理员后台")
+    async with runtime.pool.connection() as conn:
+        row = await conn.execute(
+            "SELECT id, username FROM admin_users WHERE id = (SELECT admin_id FROM admin_sessions WHERE token_hash = %s AND expires_at > now())",
+            (_session_hash(session),),
+        )
+        admin = await row.fetchone()
+    if not admin:
+        raise HTTPException(status_code=401, detail="管理员登录已失效")
+    return {"id": str(admin[0]), "username": admin[1]}
 
 
 async def _current_user(session: str | None = Cookie(default=None, alias=SESSION_COOKIE)) -> dict[str, Any]:
@@ -172,6 +274,75 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="Deep Agent Demo", lifespan=lifespan)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
+
+
+@app.get("/admin")
+async def admin_page():
+    return FileResponse(STATIC_DIR / "admin.html")
+
+
+@app.post("/api/admin/login")
+async def admin_login(request: AdminLogin, response: Response):
+    runtime: Runtime = app.state.runtime
+    async with runtime.pool.connection() as conn:
+        row = await conn.execute("SELECT id, username, password_hash FROM admin_users WHERE username = %s", (request.username,))
+        admin = await row.fetchone()
+        if not admin or not _password_matches(request.password, admin[2]):
+            raise HTTPException(status_code=401, detail="管理员账号或密码错误")
+        token = secrets.token_urlsafe(32)
+        await conn.execute("INSERT INTO admin_sessions (token_hash, admin_id) VALUES (%s, %s)", (_session_hash(token), admin[0]))
+        await conn.commit()
+    response.set_cookie(ADMIN_SESSION_COOKIE, token, httponly=True, samesite="lax", max_age=7 * 86400)
+    return {"username": admin[1]}
+
+
+@app.post("/api/admin/logout")
+async def admin_logout(response: Response, session: str | None = Cookie(default=None, alias=ADMIN_SESSION_COOKIE)):
+    if session:
+        async with app.state.runtime.pool.connection() as conn:
+            await conn.execute("DELETE FROM admin_sessions WHERE token_hash = %s", (_session_hash(session),))
+            await conn.commit()
+    response.delete_cookie(ADMIN_SESSION_COOKIE)
+    return {"ok": True}
+
+
+@app.get("/api/admin/models")
+async def admin_models(admin=Depends(_current_admin)):
+    async with app.state.runtime.pool.connection() as conn:
+        rows = await conn.execute("SELECT id, provider, model_name, display_name, api_key_ref, config, enabled FROM admin_model_configs ORDER BY created_at DESC")
+        return {"items": [dict(zip(("id", "provider", "model_name", "display_name", "api_key_ref", "config", "enabled"), row)) for row in await rows.fetchall()]}
+
+
+@app.post("/api/admin/models")
+async def create_admin_model(request: ModelConfigRequest, admin=Depends(_current_admin)):
+    async with app.state.runtime.pool.connection() as conn:
+        await conn.execute("INSERT INTO admin_model_configs (id, provider, model_name, display_name, api_key_ref, config) VALUES (%s,%s,%s,%s,%s,%s)", (uuid4(), request.provider, request.model_name, request.display_name, request.api_key_ref, json.dumps(request.config)))
+        await conn.commit()
+    return {"ok": True}
+
+
+@app.get("/api/admin/mcps")
+async def admin_mcps(admin=Depends(_current_admin)):
+    async with app.state.runtime.pool.connection() as conn:
+        rows = await conn.execute("SELECT id, name, transport, endpoint, command, args, tools, enabled FROM admin_mcp_configs ORDER BY created_at DESC")
+        return {"items": [dict(zip(("id", "name", "transport", "endpoint", "command", "args", "tools", "enabled"), row)) for row in await rows.fetchall()]}
+
+
+@app.post("/api/admin/mcps")
+async def create_admin_mcp(request: McpConfigRequest, admin=Depends(_current_admin)):
+    async with app.state.runtime.pool.connection() as conn:
+        await conn.execute("INSERT INTO admin_mcp_configs (id, name, transport, endpoint, command, args, tools) VALUES (%s,%s,%s,%s,%s,%s,%s)", (uuid4(), request.name, request.transport, request.endpoint, request.command, json.dumps(request.args), json.dumps(request.tools)))
+        await conn.commit()
+    return {"ok": True}
+
+
+@app.get("/api/admin/skills")
+async def admin_skills(admin=Depends(_current_admin)):
+    root = Path.cwd() / "skills"
+    items = []
+    for skill_file in sorted(root.glob("*/SKILL.md")) if root.is_dir() else []:
+        items.append({"name": skill_file.parent.name, "path": str(skill_file.parent.relative_to(Path.cwd())), "enabled": True})
+    return {"items": items}
 
 
 @app.get("/")
@@ -387,9 +558,11 @@ def _stream_response(
     thinking: bool,
 ) -> StreamingResponse:
     agent = runtime.agent
+    thinking = False  # Globally disabled to avoid reasoning-token overhead.
     async def event_stream():
         interrupted = False
         summary_notified = False
+        seen_tool_calls: set[str] = set()
         try:
             async for chunk in agent.astream(
                 payload,
@@ -404,14 +577,31 @@ def _stream_response(
                 },
             ):
                 if chunk.get("type") == "messages":
-                    message, _metadata = chunk["data"]
-                    if getattr(message, "type", None) != "AIMessageChunk":
+                    message, metadata = chunk["data"]
+                    # The summarizer itself also emits model stream chunks. Do not
+                    # forward those internal summary tokens as the assistant reply.
+                    if _contains_summary_marker(metadata):
                         continue
-                    reasoning, text = _message_parts_from_message(message)
+                    if getattr(message, "type", None) == "AIMessageChunk":
+                        for call in getattr(message, "tool_call_chunks", []) or []:
+                            tool_id = call.get("id") or call.get("name")
+                            if tool_id and tool_id not in seen_tool_calls:
+                                seen_tool_calls.add(tool_id)
+                                yield f"data: {json.dumps({'type': 'tool', 'phase': 'start', 'tool_id': tool_id, 'name': call.get('name') or '工具调用'}, ensure_ascii=False)}\n\n"
+                        reasoning, text = _message_parts_from_message(message)
+                    elif getattr(message, "type", None) == "tool":
+                        tool_id = getattr(message, "tool_call_id", None) or getattr(message, "id", None) or f"result-{len(seen_tool_calls)}"
+                        seen_tool_calls.add(tool_id)
+                        result = message.content if isinstance(message.content, str) else str(message.content)
+                        yield f"data: {json.dumps({'type': 'tool', 'phase': 'result', 'tool_id': tool_id, 'name': getattr(message, 'name', None) or '工具结果', 'content': result}, ensure_ascii=False)}\n\n"
+                        continue
+                    else:
+                        continue
                     if reasoning:
                         yield f"data: {json.dumps({'type': 'reasoning', 'content': reasoning}, ensure_ascii=False)}\n\n"
                     if text:
                         yield f"data: {json.dumps({'type': 'token', 'content': text}, ensure_ascii=False)}\n\n"
+                    continue
                 elif chunk.get("type") == "updates":
                     update = chunk.get("data", {})
                     if not summary_notified and _contains_summary_marker(update):
@@ -421,7 +611,8 @@ def _stream_response(
                     for interrupt in interrupts:
                         value = getattr(interrupt, "value", interrupt)
                         interrupted = True
-                        yield f"data: {json.dumps({'type': 'approval', 'thread_id': thread_id, 'value': value}, ensure_ascii=False, default=str)}\n\n"
+                        event_type = "question" if isinstance(value, dict) and value.get("type") == "question" else "approval"
+                        yield f"data: {json.dumps({'type': event_type, 'thread_id': thread_id, 'value': value}, ensure_ascii=False, default=str)}\n\n"
             if not interrupted:
                 yield f"data: {json.dumps({'type': 'done', 'thread_id': thread_id}, ensure_ascii=False)}\n\n"
         except Exception as exc:
@@ -431,6 +622,25 @@ def _stream_response(
         event_stream(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.post("/api/chat/question-resume")
+async def resume_question(request: QuestionResponse, user=Depends(_current_user)):
+    runtime: Runtime = app.state.runtime
+    async with runtime.pool.connection() as conn:
+        result = await conn.execute(
+            "SELECT 1 FROM app_conversations WHERE thread_id = %s AND user_id = %s",
+            (request.thread_id, user["id"]),
+        )
+        if not await result.fetchone():
+            raise HTTPException(status_code=404, detail="会话不存在")
+    return _stream_response(
+        runtime,
+        Command(resume=request.answer),
+        request.thread_id,
+        user["id"],
+        request.thinking,
     )
 
 

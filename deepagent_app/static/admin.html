@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Deep Agent 管理后台</title><link rel="stylesheet" href="/static/admin.css"></head>
+<body>
+<main class="admin-shell">
+  <section id="login-panel" class="panel login-panel"><h1>管理后台</h1><input id="username" placeholder="管理员账号"><input id="password" type="password" placeholder="管理员密码"><button id="login">登录</button><p id="error"></p></section>
+  <section id="admin-panel" class="hidden"><header><h1>Deep Agent 管理后台</h1><button id="logout">退出</button></header><nav><button data-tab="models">模型管理</button><button data-tab="mcps">MCP 管理</button><button data-tab="skills">Skill 管理</button></nav><section id="content" class="panel"></section></section>
+</main><script src="/static/admin.js?v=1"></script></body></html>

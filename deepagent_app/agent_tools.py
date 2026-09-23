@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, Callable
+from typing_extensions import TypedDict
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest
 from langchain.tools import tool
+from langgraph.types import interrupt
 
 MEMORY_DIR = "/memories/"
 MEMORY_PATHS = [
@@ -26,12 +28,11 @@ MCP_CONFIG = {
 }
 
 
-@dataclass
-class Context:
+class Context(TypedDict):
     """Per-run context used to scope memory and choose thinking mode."""
 
     user_id: str
-    thinking: bool = False
+    thinking: bool
 
 
 class ThinkingModeMiddleware(AgentMiddleware):
@@ -39,19 +40,9 @@ class ThinkingModeMiddleware(AgentMiddleware):
 
     @staticmethod
     def _model(request: ModelRequest):
-        context = request.runtime.context
-        # Prefer the per-run configurable value passed directly to agent.astream.
-        runtime_config = getattr(request.runtime, "config", {}) or {}
-        configurable = runtime_config.get("configurable", {}) if isinstance(runtime_config, dict) else {}
-        if "thinking" in configurable:
-            enabled = bool(configurable["thinking"])
-        elif isinstance(context, dict):
-            enabled = bool(context.get("thinking", True))
-        else:
-            enabled = bool(getattr(context, "thinking", True))
-        # ChatDeepSeek supports this extra_body payload for both ainvoke and astream.
+        # Thinking is intentionally disabled globally to control token usage.
         return request.model.bind(
-            extra_body={"thinking": {"type": "enabled" if enabled else "disabled"}}
+            extra_body={"thinking": {"type": "disabled"}}
         )
 
     def wrap_model_call(self, request, handler):
@@ -63,8 +54,24 @@ class ThinkingModeMiddleware(AgentMiddleware):
 
 def memory_namespace(runtime) -> tuple[str, ...]:
     """Store namespace: one isolated memory space per user."""
-    user_id = getattr(runtime.context, "user_id", None) if runtime.context else None
+    context = runtime.context or {}
+    user_id = context.get("user_id") if isinstance(context, dict) else getattr(context, "user_id", None)
     return (user_id or "anonymous", "memories")
+
+
+@tool
+def ask_user(
+    question: str,
+    options: list[dict[str, Any]] | None = None,
+    allow_custom: bool = True,
+) -> dict[str, Any]:
+    """Ask the user a structured question and pause until they respond."""
+    return interrupt({
+        "type": "question",
+        "question": question,
+        "options": options or [],
+        "allow_custom": allow_custom,
+    })
 
 
 @tool

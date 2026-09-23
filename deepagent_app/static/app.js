@@ -50,6 +50,7 @@ async function sendMessage(text) {
   const thoughtContent = assistant.querySelector('.thought-content');
   let answerTarget = assistant.querySelector('.answer-content');
   let answerContent = answerTarget;
+  const toolCards = new Map();
   let thoughtQueue = ''; let answerQueue = ''; let thoughtRendered = ''; let answerRendered = ''; let timer = null;
   const isNearBottom = () => {
     const box = $('messages');
@@ -83,6 +84,22 @@ async function sendMessage(text) {
       for (const event of events) {
         const line = event.split('\n').find(item => item.startsWith('data: ')); if (!line) continue;
         const data = JSON.parse(line.slice(6));
+        if (data.type === 'tool') {
+          let group = assistant.querySelector('.tool-trace');
+          if (!group) { group = document.createElement('div'); group.className = 'tool-trace'; assistant.insertBefore(group, assistant.firstChild); }
+          let card = toolCards.get(data.tool_id);
+          if (!card) {
+            card = document.createElement('details'); card.className = 'tool-card';
+            card.innerHTML = `<summary><span class="tool-icon">⚙</span><span class="tool-name"></span><span class="tool-status">执行中</span></summary><div class="tool-result"></div>`;
+            card.querySelector('.tool-name').textContent = data.name || '工具调用';
+            group.appendChild(card); toolCards.set(data.tool_id, card);
+          }
+          if (data.phase === 'result') {
+            card.querySelector('.tool-status').textContent = '已完成';
+            card.querySelector('.tool-result').textContent = data.content || '';
+          }
+          if (followStream) $('messages').scrollTop = $('messages').scrollHeight;
+        }
         if (data.type === 'summary') {
           const marker = document.createElement('div'); marker.className = 'context-marker'; marker.textContent = data.content;
           assistant.insertBefore(marker, assistant.firstChild);
@@ -92,6 +109,28 @@ async function sendMessage(text) {
         if (data.type === 'token') enqueueAnswer(data.content);
         if (data.type === 'done') { currentThread = data.thread_id; flush(); assistant.querySelector('.thought').open = false; }
         if (data.type === 'error') throw new Error(data.content);
+        if (data.type === 'question') {
+          const question = data.value || {};
+          await new Promise((resolve, reject) => {
+            const card = document.createElement('div'); card.className = 'question-card';
+            const options = Array.isArray(question.options) ? question.options : [];
+            const optionHtml = options.map((option, index) => `<label class="question-option"><input type="radio" name="question-${Date.now()}" value="${escapeHtml(option.id ?? option.value ?? index)}" ${option.recommended ? 'checked' : ''}><span>${escapeHtml(option.label || option.id || option.value || `选项 ${index + 1}`)}${option.recommended ? '（推荐）' : ''}</span><small>${escapeHtml(option.description || '')}</small></label>`).join('');
+            card.innerHTML = `<div class="question-title">${escapeHtml(question.question || '请提供选择')}</div><div class="question-options">${optionHtml}</div>${question.allow_custom ? '<textarea class="question-custom" placeholder="或者填写自定义内容（可选）"></textarea>' : ''}<button class="question-submit">提交</button>`;
+            assistant.appendChild(card);
+            const continuation = document.createElement('div'); continuation.className = 'answer-content continuation-content'; card.after(continuation); answerTarget = continuation; answerRendered = '';
+            if (followStream) $('messages').scrollTop = $('messages').scrollHeight;
+            card.querySelector('.question-submit').onclick = async () => {
+              const selected = card.querySelector('input[type="radio"]:checked');
+              const custom = card.querySelector('.question-custom')?.value.trim() || '';
+              if (!selected && !custom) return;
+              card.querySelectorAll('input, textarea, button').forEach(element => { element.disabled = true; });
+              try {
+                await consume(await fetch('/api/chat/question-resume', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ thread_id: currentThread, answer: { selected: selected?.value || '', custom }, thinking: $('thinking-toggle').checked }), signal: controller.signal }));
+                resolve();
+              } catch (error) { reject(error); }
+            };
+          });
+        }
         if (data.type === 'approval') {
           currentThread = data.thread_id || currentThread;
           await waitForPaint();

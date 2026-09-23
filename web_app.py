@@ -24,18 +24,8 @@ from langchain.mcp import MCPAdapter
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.store.postgres import AsyncPostgresStore
 
-from deep_agent_demo import (
-    MCP_CONFIG,
-    Context,
-    MEMORY_DIR,
-    MEMORY_PATHS,
-    add_numbers,
-    memory_namespace,
-    move_file,
-    project_status,
-)
-from deepagents import create_deep_agent
-from deepagents.backends import CompositeBackend, FilesystemBackend, StoreBackend
+from agent_factory import build_deep_agent
+from agent_tools import Context, MCP_CONFIG
 
 load_dotenv()
 
@@ -166,31 +156,13 @@ async def lifespan(app: FastAPI):
             ):
                 await checkpointer.setup()
                 await store.setup()
-                backend = CompositeBackend(
-                    # Normal file paths are written to the project directory.
-                    # Only /memories/ is routed to PostgreSQL long-term memory.
-                    default=FilesystemBackend(root_dir=Path.cwd(), virtual_mode=True),
-                    routes={
-                        MEMORY_DIR: StoreBackend(namespace=memory_namespace),
-                    },
-                )
-                agent = create_deep_agent(
-                    model=__import__("models").deepseek_chat,
-                    tools=[project_status, add_numbers, move_file, *mcp_tools],
-                    backend=backend,
-                    interrupt_on={"delete": True, "move_file": True},
-                    memory=MEMORY_PATHS,
-                    context_schema=Context,
+                from models import deepseek_chat
+
+                agent = build_deep_agent(
+                    model=deepseek_chat,
                     checkpointer=checkpointer,
                     store=store,
-                    system_prompt=(
-                        "你是一个 Deep Agent web assistant。优先使用工具而不是猜测。"
-                        "回答 LangChain、LangGraph、Deep Agents 问题时，优先使用 MCP 文档工具。"
-                        "本地文件请直接使用项目内的虚拟路径，例如 /红楼梦索引.md；"
-                        "不要使用 /Users/... 之类的绝对路径。"
-                        "长期记忆按类型写入 /memories/profile.md、preferences.md、facts.md "
-                        "或 conversation-summary.md，不要把所有记忆写入同一个文件。"
-                    ),
+                    mcp_tools=mcp_tools,
                 )
                 app.state.runtime = Runtime(pool, agent, checkpointer, store)
                 yield

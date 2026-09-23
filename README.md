@@ -35,7 +35,7 @@ DEEPSEEK_MODEL=deepseek-chat
 不需要 DeepSeek key：
 
 ```bash
-.venv/bin/python deep_agent_demo.py --mcp-only
+.venv/bin/python -m deepagent_app.cli --mcp-only
 ```
 
 ## 运行 Web 对话页面
@@ -45,7 +45,7 @@ DEEPSEEK_MODEL=deepseek-chat
 ```bash
 uv pip install --python .venv/bin/python -r requirements.txt
 docker compose up -d postgres
-.venv/bin/python web_app.py
+.venv/bin/python -m deepagent_app.web
 ```
 
 然后打开 <http://127.0.0.1:8000>。首次使用点击“注册”，之后登录即可看到当前用户的会话历史。点击“＋”创建新会话，新会话会生成新的 `thread_id`；点击左侧历史会话则继续复用原来的 `thread_id`。长期记忆按登录用户的内部 `user_id` 隔离。调用 `move_file` 或内置 `delete` 前，页面会弹出人工审批。
@@ -54,10 +54,10 @@ docker compose up -d postgres
 
 ```bash
 # 使用默认用户和默认会话
-.venv/bin/python deep_agent_demo.py
+.venv/bin/python -m deepagent_app.cli
 
 # 指定用户和会话
-.venv/bin/python deep_agent_demo.py --user alice --thread-id alice-session-001
+.venv/bin/python -m deepagent_app.cli --user alice --thread-id alice-session-001
 ```
 
 启动后可以持续输入问题，Agent 会以 token 流式输出回答。输入 `/quit` 或 `/exit` 退出。
@@ -73,11 +73,13 @@ Demo 包含：
 
 ## 模块结构
 
-- `models.py`：集中初始化和导出模型，例如 `from models import deepseek_chat`；后续可继续添加其他模型实例。
-- `streaming.py`：`StreamingConversation` 流式问答工具类，负责 token 输出、会话上下文和退出命令；支持传入 LangGraph `config`。
-- `deep_agent_demo.py`：组装 Deep Agent、本地工具、MCP 服务和 PostgreSQL 持久化，保留命令行调试入口。
-- `web_app.py`：FastAPI Web 后端、演示登录、会话历史和对话接口。
-- `static/`：原生 HTML/CSS/JavaScript 前端页面。
+- `deepagent_app/models.py`：集中初始化和导出模型。
+- `deepagent_app/streaming.py`：命令行流式问答工具类。
+- `deepagent_app/agent_tools.py`：本地工具、MCP 配置和记忆配置。
+- `deepagent_app/agent_factory.py`：统一创建 Deep Agent。
+- `deepagent_app/cli.py`：命令行入口。
+- `deepagent_app/web.py`：FastAPI Web 后端、演示登录、会话历史和对话接口。
+- `deepagent_app/static/`：原生 HTML/CSS/JavaScript 前端页面。
 - `docker-compose.yml`：启动本地 PostgreSQL，并通过 Docker volume 持久化数据。
 
 ## PostgreSQL 管理
@@ -98,5 +100,5 @@ PostgreSQL 和 MySQL 都能做业务数据库；本项目选择 PostgreSQL 主�
 ## 仅测试 MCP
 
 ```bash
-.venv/bin/python deep_agent_demo.py --mcp-only
+.venv/bin/python -m deepagent_app.cli --mcp-only
 ```

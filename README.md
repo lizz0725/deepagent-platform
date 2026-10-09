@@ -46,8 +46,10 @@ DEEPSEEK_MODEL=deepseek-chat
 uv pip install --python .venv/bin/python -r requirements.txt
 docker compose up -d postgres
 cd frontend && npm install && npm run build && cd ..
-.venv/bin/python -m deepagent_app.web
+scripts/web-service.sh start
 ```
+
+后续统一通过 `scripts/web-service.sh` 管理 Web 服务：`start`、`stop`、`restart`、`status`；查看日志使用 `scripts/web-service.sh logs`，持续跟踪使用 `scripts/web-service.sh logs -f`。脚本只会停止自己 PID 文件登记且命令行匹配的服务，不会强行终止其他占用端口的进程。日志和 PID 文件保存在被 Git 忽略的 `.runtime/` 目录中。
 
 打开 <http://127.0.0.1:8000> 进入用户 Chat；打开 <http://127.0.0.1:8000/admin> 进入智能体配置后台。Chat 新建会话时必须先选择一个已发布 Agent，创建后会绑定 `agent_id + agent_version + runtime_key`，整个会话不可切换；“刷新运行时”只影响后续新会话。模型 API Key 在模型创建页面输入并由服务端加密保存，只有兼容旧配置时才需要 `env:变量名`；本地服务会自动生成 `.runtime/model-secret.key`，生产环境建议通过 `DEEPAGENT_MODEL_SECRET_KEY` 提供稳定的加密主密钥。调用需要审批的工具时，前端会展示批准/拒绝或补充信息卡片，并通过 LangGraph `Command(resume=...)` 继续同一个 `thread_id`。
 

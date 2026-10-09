@@ -2,10 +2,14 @@ deepagents
 langchain>=1.0,<2.0
 langchain-core>=1.0,<2.0
 langchain-deepseek
+langchain-openai>=0.3
 langchain[mcp]>=1.4.0,<2.0
 python-dotenv>=1.0
+cryptography>=43.0
 # PostgreSQL persistence for LangGraph checkpoints and long-term store
 langgraph-checkpoint-postgres
+ag-ui-langgraph>=0.0.45,<0.1
 psycopg[binary,pool]
 fastapi>=0.115,<1.0
 uvicorn[standard]>=0.30,<1.0
+httpx>=0.27,<1.0

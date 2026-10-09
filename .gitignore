@@ -1,5 +1,7 @@
 .venv/
 .env
+.runtime/
+.deepagent-workspaces/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -7,3 +9,6 @@ __pycache__/
 .agents/
 .claude/
 .pi-web/
+frontend/node_modules/
+deepagent_app/static/app/
+*.tsbuildinfo

@@ -8,11 +8,13 @@ from typing import Any, Callable
 from typing_extensions import TypedDict
 
 from langchain.agents.middleware import AgentMiddleware
+from langchain.tools import ToolRuntime
 from langchain.agents.middleware.types import ModelRequest
 from langchain.tools import tool
 from langgraph.types import interrupt
 
 MEMORY_DIR = "/memories/"
+SKILLS_DIR = "/skills/"
 MEMORY_PATHS = [
     f"{MEMORY_DIR}profile.md",
     f"{MEMORY_DIR}preferences.md",
@@ -28,11 +30,20 @@ MCP_CONFIG = {
 }
 
 
-class Context(TypedDict):
+class Context(TypedDict, total=False):
     """Per-run context used to scope memory and choose thinking mode."""
 
     user_id: str
     thinking: bool
+    workspace_path: str
+
+
+def _workspace_from_runtime(runtime: ToolRuntime) -> Path:
+    """Resolve the server-selected workspace used by filesystem tools."""
+    workspace_path = runtime.context.get("workspace_path") if runtime.context else None
+    if workspace_path:
+        return Path(workspace_path).resolve()
+    return Path.cwd().resolve()
 
 
 class ThinkingModeMiddleware(AgentMiddleware):
@@ -64,6 +75,7 @@ def ask_user(
     question: str,
     options: list[dict[str, Any]] | None = None,
     allow_custom: bool = True,
+    multiple: bool = False,
 ) -> dict[str, Any]:
     """Ask the user a structured question and pause until they respond."""
     return interrupt({
@@ -71,13 +83,20 @@ def ask_user(
         "question": question,
         "options": options or [],
         "allow_custom": allow_custom,
+        "multiple": multiple,
     })
 
 
 @tool
-def project_status() -> str:
+def render_ui(component: str, props: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Render a registered structured UI card without pausing the agent."""
+    return {"ui": {"component": component, "props": props or {}}}
+
+
+@tool
+def project_status(runtime: ToolRuntime) -> str:
     """List the current project directory and a small set of files."""
-    root = Path.cwd()
+    root = _workspace_from_runtime(runtime)
     files = sorted(
         str(path.relative_to(root))
         for path in root.rglob("*")
@@ -93,13 +112,22 @@ def add_numbers(left: float, right: float) -> str:
 
 
 @tool
-def move_file(source: str, destination: str) -> str:
+def move_file(source: str, destination: str, runtime: ToolRuntime) -> str:
     """Move a local project file; paths are virtual paths such as /notes.md."""
-    root = Path.cwd().resolve()
+    root = _workspace_from_runtime(runtime)
 
     def resolve_local(path: str) -> Path:
-        if not path.startswith("/") or path == MEMORY_DIR or path.startswith(MEMORY_DIR):
-            raise ValueError("move_file 只允许操作本地项目文件，不能操作 /memories/。")
+        managed_path = (
+            path.rstrip("/") in {MEMORY_DIR.rstrip("/"), SKILLS_DIR.rstrip("/")}
+            or path == MEMORY_DIR
+            or path.startswith(MEMORY_DIR)
+            or path == SKILLS_DIR
+            or path.startswith(SKILLS_DIR)
+        )
+        if not path.startswith("/") or managed_path:
+            raise ValueError(
+                "move_file 只允许操作本地 Workspace 文件，不能操作 /memories/ 或只读的 /skills/。"
+            )
         resolved = (root / path.lstrip("/")).resolve()
         if resolved != root and root not in resolved.parents:
             raise ValueError("文件路径必须位于当前项目目录内。")
@@ -121,10 +149,12 @@ __all__ = [
     "Context",
     "MEMORY_DIR",
     "MEMORY_PATHS",
+    "SKILLS_DIR",
     "MCP_CONFIG",
     "add_numbers",
     "memory_namespace",
     "move_file",
     "project_status",
+    "render_ui",
     "ThinkingModeMiddleware",
 ]

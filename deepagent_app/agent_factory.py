@@ -20,8 +20,10 @@ from .agent_tools import (
     memory_namespace,
     move_file,
     project_status,
+    render_ui,
     ThinkingModeMiddleware,
 )
+from .platform_config import DEFAULT_SUMMARY_KEEP, DEFAULT_SUMMARY_TRIGGER, DEFAULT_SUMMARY_TRIM_TOKENS
 
 # Deep Agents adds its own summarizer automatically. Exclude that default for
 # DeepSeek so the explicitly configured summarizer below is the only one running.
@@ -58,16 +60,15 @@ def build_deep_agent(
         "skills": [str(skills_root / "code-review")],
     }
     summary_trigger: list[ContextSize] = [
-        ("tokens", 12_000),
-        ("messages", 25),
+        ("tokens", DEFAULT_SUMMARY_TRIGGER[0][1]),
     ]
-    summary_keep: ContextSize = ("messages", 10)
+    summary_keep: ContextSize = ("messages", DEFAULT_SUMMARY_KEEP[1])
     summarization = SummarizationMiddleware(
         model=model,
         backend=backend,
         trigger=summary_trigger,
         keep=summary_keep,
-        trim_tokens_to_summarize=4_000,
+        trim_tokens_to_summarize=DEFAULT_SUMMARY_TRIM_TOKENS,
         summary_prompt=(
             "请把以下历史对话压缩成可继续工作的中文摘要。必须保留："
             "用户目标、已确认事实、关键决策、已完成操作、文件路径、工具结果、"
@@ -80,7 +81,7 @@ def build_deep_agent(
     )
     return create_deep_agent(
         model=model,
-        tools=[ask_user, project_status, add_numbers, move_file, *mcp_tools],
+        tools=[ask_user, render_ui, project_status, add_numbers, move_file, *mcp_tools],
         backend=backend,
         subagents=[code_reviewer],
         skills=[str(skills_root)],

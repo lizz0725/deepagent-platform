@@ -1,0 +1,513 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { HttpAgent, type AgentSubscriber, type Interrupt, type Message } from '@ag-ui/client'
+import { MarkdownContent } from './MarkdownContent'
+import { ChartVisualization, MermaidDiagram } from './Visualizations'
+import {
+  Activity, ArrowUpRight, Bot, Check, ChevronDown, CircleAlert, CircleHelp, Code2, Database,
+  ExternalLink, FileCode2, Gauge, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, LogOut,
+  Menu, MessageSquare, Plus, RefreshCw, Save, Search, Send, Server, Settings2, ShieldCheck,
+  Sparkles, Square, SquareTerminal, TestTube2, Trash2, Upload, WandSparkles, X, Zap,
+} from 'lucide-react'
+import { Agent, Conversation, Mcp, Model, Skill, api } from './api'
+
+type Mode = 'chat' | 'admin'
+type AdminTab = 'overview' | 'agents' | 'models' | 'mcp' | 'skills'
+type ToolCallView = { id: string; name: string; args: string; result?: string; status: 'running' | 'complete' }
+type SubagentView = { id: string; name: string; status: 'running' | 'complete' | 'error'; message?: string }
+type InterruptView = { id?: string; value: unknown; message?: string; resolved?: boolean }
+type ChatMessage = { role: 'user' | 'agent'; content: string; reasoning?: string; tool?: string; toolCalls?: ToolCallView[]; subagents?: SubagentView[]; pending?: boolean; status?: string; approval?: InterruptView; question?: InterruptView }
+
+const toolDefaults = ['write_file', 'edit_file', 'delete', 'move_file', 'execute']
+
+export function App() {
+  const mode: Mode = window.location.pathname.startsWith('/admin') ? 'admin' : 'chat'
+  return mode === 'admin' ? <AdminApp /> : <ChatAppAguiSdk />
+}
+
+function Brand({ compact = false }: { compact?: boolean }) {
+  return <div className={`brand ${compact ? 'compact' : ''}`}><div className="brand-mark"><Sparkles size={18} /></div><div><strong>Deep Agent</strong><span>Studio</span></div></div>
+}
+
+function Toast({ message, onClose }: { message: string; onClose: () => void }) {
+  return <div className="toast"><CircleAlert size={16} /><span>{message}</span><button onClick={onClose}><X size={14} /></button></div>
+}
+
+function EmptyState({ icon: Icon, title, body, action }: { icon: any; title: string; body: string; action?: React.ReactNode }) {
+  return <div className="empty-state"><div className="empty-icon"><Icon size={22} /></div><h3>{title}</h3><p>{body}</p>{action}</div>
+}
+
+function AuthGate({ admin, onSuccess }: { admin?: boolean; onSuccess: (user: any) => void }) {
+  const [register, setRegister] = useState(false); const [username, setUsername] = useState(''); const [password, setPassword] = useState(''); const [error, setError] = useState(''); const [busy, setBusy] = useState(false)
+  const submit = async () => { setBusy(true); setError(''); try { const data = await api<any>(admin ? '/api/admin/login' : register ? '/api/register' : '/api/login', { method: 'POST', body: JSON.stringify({ username, password }) }); onSuccess(data) } catch (e) { setError((e as Error).message) } finally { setBusy(false) } }
+  return <div className={`auth-shell ${admin ? 'auth-admin' : ''}`}><div className="auth-orbit orb-one" /><div className="auth-orbit orb-two" /><div className="auth-card"><Brand /><div className="eyebrow">{admin ? 'CONTROL PLANE' : 'CONVERSATION WORKSPACE'}</div><h1>{admin ? '进入智能体控制台' : register ? '创建你的工作区' : '欢迎回来'}</h1><p className="muted">{admin ? '管理模型、MCP、Skill 与可发布的智能体版本。' : '选择一个专家智能体，开始一段不会被中途切换的对话。'}</p><label>账号<input value={username} onChange={(e) => setUsername(e.target.value)} placeholder="输入账号" autoComplete="username" /></label><label>密码<input value={password} onChange={(e) => setPassword(e.target.value)} type="password" placeholder="至少 6 位" autoComplete={register ? 'new-password' : 'current-password'} onKeyDown={(e) => e.key === 'Enter' && submit()} /></label>{error && <div className="inline-error"><CircleAlert size={14} />{error}</div>}<button className="primary full" onClick={submit} disabled={busy}>{busy ? '正在验证…' : admin ? '进入控制台' : register ? '创建并进入' : '登录工作区'}<ArrowUpRight size={16} /></button>{!admin && <button className="text-button" onClick={() => setRegister(!register)}>{register ? '已有账号？返回登录' : '还没有账号？创建一个'}</button>}</div></div>
+}
+
+function interruptText(value: unknown): string {
+  if (typeof value === 'string') return value
+  if (value && typeof value === 'object') {
+    const record = value as Record<string, unknown>
+    if (typeof record.question === 'string') return record.question
+    if (typeof record.text === 'string') return record.text
+    if (Array.isArray(record.action_requests) && record.action_requests.length) return '工具调用需要人工批准'
+  }
+  return '智能体暂停等待你的确认'
+}
+
+function formatUiPayload(value: unknown) {
+  if (value === undefined || value === null || value === '') return ''
+  if (typeof value === 'string') return value
+  try { return JSON.stringify(value, null, 2) } catch { return String(value) }
+}
+
+function recordValue(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+}
+
+function parseStructuredValue(value: unknown): unknown {
+  if (typeof value !== 'string') return value
+  try { return JSON.parse(value) } catch { return value }
+}
+
+function uiSpec(value: unknown): { component: string; props: Record<string, unknown> } | null {
+  const parsed = recordValue(parseStructuredValue(value))
+  const ui = recordValue(parsed?.ui)
+  if (!ui || typeof ui.component !== 'string') return null
+  return { component: ui.component, props: recordValue(ui.props) || {} }
+}
+
+function toolArgs(parameters: unknown): Record<string, unknown> {
+  return recordValue(parseStructuredValue(parameters)) || {}
+}
+
+function CardHeader({ icon: Icon, title, status }: { icon: any; title: string; status?: string }) {
+  const running = status !== 'complete' && status !== 'error' && status !== 'failed'
+  const failed = status === 'error' || status === 'failed'
+  return <div className="structured-card-head"><span className="structured-card-icon"><Icon size={14} /></span><strong>{title}</strong><span className={`structured-card-status ${failed ? 'error' : running ? 'running' : 'complete'}`}>{failed ? '失败' : running ? '执行中' : '已完成'}</span></div>
+}
+
+function StructuredCardFrame({ className = '', children }: { className?: string; children: React.ReactNode }) {
+  return <div className={`structured-card ${className}`}>{children}</div>
+}
+
+function FileReadCard({ parameters, result, status }: { parameters: unknown; result?: unknown; status: string }) {
+  const args = toolArgs(parameters)
+  const path = String(args.file_path || args.path || '文件')
+  return <StructuredCardFrame className="file-read-card"><CardHeader icon={FileCode2} title="读取文件" status={status} /><div className="structured-card-path">{path}</div>{result !== undefined && result !== null && result !== '' && <details open={status !== 'complete'}><summary>查看读取结果</summary><pre>{formatUiPayload(result)}</pre></details>}</StructuredCardFrame>
+}
+
+function FileDiffCard({ name, parameters, result, status }: { name: string; parameters: unknown; result?: unknown; status: string }) {
+  const args = toolArgs(parameters)
+  const oldText = String(args.old_string ?? args.old_content ?? '')
+  const newText = String(args.new_string ?? args.new_content ?? '')
+  const path = String(args.file_path || args.path || '文件')
+  return <StructuredCardFrame className="file-diff-card"><CardHeader icon={FileCode2} title={name === 'write_file' ? '写入文件' : '修改文件'} status={status} /><div className="structured-card-path">{path}</div>{oldText || newText ? <div className="diff-preview"><pre className="diff-removed">{oldText ? `- ${oldText}` : '（新增内容）'}</pre><pre className="diff-added">{newText ? `+ ${newText}` : '（删除内容）'}</pre></div> : result !== undefined && result !== null && result !== '' && <details><summary>查看结果</summary><pre>{formatUiPayload(result)}</pre></details>}</StructuredCardFrame>
+}
+
+function ProgressCard({ name, status, parameters }: { name: string; status: string; parameters: unknown }) {
+  const args = toolArgs(parameters)
+  const label = String(args.label || args.message || `正在执行 ${name}`)
+  return <StructuredCardFrame className="progress-card"><CardHeader icon={Gauge} title={label} status={status} /><div className="progress-track"><span style={{ width: status === 'complete' ? '100%' : '42%' }} /></div></StructuredCardFrame>
+}
+
+function ResultCard({ name, result, status }: { name: string; result?: unknown; status: string }) {
+  return <StructuredCardFrame className="result-card"><CardHeader icon={Check} title={`${name} 结果`} status={status} />{result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredCardFrame>
+}
+
+function ErrorCard({ name, result }: { name: string; result?: unknown }) {
+  return <StructuredCardFrame className="error-card"><CardHeader icon={CircleAlert} title={`${name} 执行失败`} status="error" /><pre>{formatUiPayload(result) || '工具执行失败。'}</pre><span className="structured-card-hint">可以直接在输入框重新描述任务，智能体会重新发起执行。</span></StructuredCardFrame>
+}
+
+function SummaryCard({ result, parameters }: { result?: unknown; parameters?: unknown }) {
+  return <StructuredCardFrame className="summary-card"><CardHeader icon={Sparkles} title="上下文已压缩" status="complete" /><p>{formatUiPayload(result || parameters) || '已保留关键上下文，继续执行。'}</p></StructuredCardFrame>
+}
+
+function RegisteredUiCard({ component, props }: { component: string; props: Record<string, unknown> }) {
+  const key = component.toLowerCase().replace(/[-_\s]/g, '')
+  const status = String(props.status || 'complete')
+  const parameters = props.parameters || props.args
+  const result = props.result || props.content || props.data
+  if (key === 'chartcard' || key === 'chart') return <ChartVisualization value={props.spec ?? props} />
+  if (key === 'mermaidcard' || key === 'mermaid') return <MermaidDiagram code={String(props.code ?? props.content ?? '')} />
+  if (key === 'filereadcard' || key === 'fileread') return <FileReadCard parameters={parameters} result={result} status={status} />
+  if (key === 'filediffcard' || key === 'filediff') return <FileDiffCard name={String(props.name || 'edit_file')} parameters={parameters} result={result} status={status} />
+  if (key === 'progresscard' || key === 'progress') return <ProgressCard name={String(props.name || '任务')} status={status} parameters={parameters} />
+  if (key === 'resultcard' || key === 'result') return <ResultCard name={String(props.name || '任务')} result={result} status={status} />
+  if (key === 'errorcard' || key === 'error') return <ErrorCard name={String(props.name || '任务')} result={result} />
+  if (key === 'summarycard' || key === 'summary') return <SummaryCard result={result} parameters={parameters} />
+  return null
+}
+
+function ToolCallCard({ name, status, parameters, result }: { name: string; status: string; parameters: unknown; result?: unknown }) {
+  const statusLabel = status === 'complete' ? '已完成' : status === 'error' || status === 'failed' ? '失败' : '执行中'
+  return <div className={`tool-call-card ${status !== 'complete' ? 'running' : ''}`}><div className="tool-call-head"><Activity size={13} /><strong>{name}</strong><span>{statusLabel}</span></div>{formatUiPayload(parameters) && <details open={status !== 'complete'}><summary>调用参数</summary><pre>{formatUiPayload(parameters)}</pre></details>}{result !== undefined && result !== null && result !== '' && <details><summary>查看结果</summary><pre>{formatUiPayload(result)}</pre></details>}</div>
+}
+
+function RegisteredToolCard({ name, status, parameters, result }: { name: string; status: string; parameters: unknown; result?: unknown }) {
+  const spec = uiSpec(result)
+  if (spec) return <RegisteredUiCard component={spec.component} props={spec.props} />
+  if (status === 'error' || status === 'failed') return <ErrorCard name={name} result={result} />
+  if (name === 'read_file') return <FileReadCard parameters={parameters} result={result} status={status} />
+  if (name === 'edit_file' || name === 'write_file') return <FileDiffCard name={name} parameters={parameters} result={result} status={status} />
+  if (name === 'summary' || name === 'summarize_context') return <SummaryCard result={result} parameters={parameters} />
+  if (name === 'progress' || name === 'report_progress') return <ProgressCard name={name} status={status} parameters={parameters} />
+  if (name === 'project_status' || name === 'add_numbers') return <ResultCard name={name} result={result} status={status} />
+  return <ToolCallCard name={name} status={status} parameters={parameters} result={result} />
+}
+
+function ChatAppAguiSdk() {
+  const [user, setUser] = useState<any | null>(null)
+  const [agents, setAgents] = useState<Agent[]>([])
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [current, setCurrent] = useState<Conversation | null>(null)
+  const [draftAgent, setDraftAgent] = useState<Agent | null>(null)
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const [picker, setPicker] = useState(false)
+  const [selected, setSelected] = useState<Agent | null>(null)
+  const [input, setInput] = useState('')
+  const [questionDrafts, setQuestionDrafts] = useState<Record<number, string>>({})
+  const [busy, setBusy] = useState(false)
+  const [runStatus, setRunStatus] = useState<'idle' | 'running' | 'waiting' | 'completed' | 'error' | 'cancelled'>('idle')
+  const [runStep, setRunStep] = useState('')
+  const [refreshing, setRefreshing] = useState(false)
+  const [error, setError] = useState('')
+  const [showHistory, setShowHistory] = useState(true)
+  const agentRef = useRef<HttpAgent | null>(null)
+  const abortRef = useRef<AbortController | null>(null)
+  const pendingThreadRef = useRef<string | null>(null)
+
+  useEffect(() => { api<any>('/api/me').then(setUser).catch(() => setUser(null)) }, [])
+  useEffect(() => {
+    if (!user) return
+    Promise.all([api<{ items: Agent[] }>('/api/agents'), api<Conversation[]>('/api/conversations')])
+      .then(([a, c]) => { setAgents(a.items); setConversations(c) })
+      .catch((e) => setError(e.message))
+  }, [user])
+
+  const currentAgent = useMemo(() => agents.find((agent) => agent.id === current?.agent_id) || draftAgent || selected, [agents, current, draftAgent, selected])
+  const updateMessage = (index: number, update: (message: ChatMessage) => ChatMessage) => setMessages((items) => items.map((item, itemIndex) => itemIndex === index ? update(item) : item))
+  const finishRun = () => api<Conversation[]>('/api/conversations').then(setConversations).catch(() => undefined)
+
+  const createAgent = (threadId: string, history: ChatMessage[] = []) => new HttpAgent({
+    url: '/api/agui',
+    threadId,
+    initialMessages: history
+      .filter((message) => message.content)
+      .map((message, index) => ({ id: `history-${threadId}-${index}`, role: message.role === 'user' ? 'user' : 'assistant', content: message.content } as Message)),
+    fetch: (url, requestInit) => fetch(url, { ...requestInit, credentials: 'same-origin' }),
+  })
+
+  const bindThread = async (threadId?: string) => {
+    if (!current && threadId) {
+      try {
+        const data = await api<{ conversation: Conversation; messages: ChatMessage[] }>(`/api/conversations/${threadId}/messages`)
+        setCurrent(data.conversation)
+        setDraftAgent(null)
+        pendingThreadRef.current = threadId
+      } catch (e) { setError((e as Error).message) }
+    }
+  }
+
+  const interruptValue = (interrupt: Interrupt) => {
+    const metadata = (interrupt.metadata || {}) as Record<string, any>
+    const langgraph = metadata.langgraph || metadata.langGraph || {}
+    return langgraph.value ?? metadata.value ?? interrupt.message ?? interrupt.reason
+  }
+
+  const formatResult = (value: unknown) => typeof value === 'string' ? value : JSON.stringify(value, null, 2)
+
+  const runAgent = async (agent: HttpAgent, index: number, controller: AbortController, parameters: Record<string, unknown>) => {
+    const subscriber: AgentSubscriber = {
+      onRunStartedEvent: async ({ event }) => {
+        setRunStatus('running')
+        setRunStep('正在连接智能体…')
+        await bindThread(event.threadId)
+      },
+      onStepStartedEvent: ({ event }) => {
+        setRunStep(event.stepName || '正在执行步骤…')
+        updateMessage(index, (item) => ({ ...item, pending: true, status: 'working' }))
+      },
+      onTextMessageStartEvent: () => {
+        setRunStep('正在组织回答…')
+        updateMessage(index, (item) => ({ ...item, pending: true, status: 'responding' }))
+      },
+      onTextMessageContentEvent: ({ event, textMessageBuffer }) => {
+        updateMessage(index, (item) => ({ ...item, content: `${textMessageBuffer}${event.delta}`, pending: true, status: 'responding' }))
+      },
+      onTextMessageEndEvent: ({ textMessageBuffer }) => {
+        updateMessage(index, (item) => ({ ...item, content: textMessageBuffer, pending: false, status: 'completed' }))
+      },
+      onReasoningMessageContentEvent: ({ event, reasoningMessageBuffer }) => {
+        updateMessage(index, (item) => ({ ...item, reasoning: `${reasoningMessageBuffer}${event.delta}`, pending: true }))
+      },
+      onToolCallStartEvent: ({ event }) => {
+        const toolId = event.toolCallId
+        const name = event.toolCallName || '工具调用'
+        updateMessage(index, (item) => {
+          const tools = item.toolCalls || []
+          if (tools.some((tool) => tool.id === toolId)) return { ...item, pending: true, status: 'tool' }
+          return { ...item, pending: true, status: 'tool', tool: name, toolCalls: [...tools, { id: toolId, name, args: '', status: 'running' }] }
+        })
+        setRunStep(`正在调用 ${name}…`)
+      },
+      onToolCallArgsEvent: ({ event, toolCallBuffer }) => {
+        updateMessage(index, (item) => ({ ...item, toolCalls: (item.toolCalls || []).map((tool) => tool.id === event.toolCallId ? { ...tool, args: `${toolCallBuffer}${event.delta}` } : tool) }))
+      },
+      onToolCallEndEvent: ({ event }) => {
+        updateMessage(index, (item) => ({ ...item, toolCalls: (item.toolCalls || []).map((tool) => tool.id === event.toolCallId ? { ...tool, status: 'complete' } : tool) }))
+      },
+      onToolCallResultEvent: ({ event }) => {
+        updateMessage(index, (item) => ({ ...item, toolCalls: (item.toolCalls || []).map((tool) => tool.id === event.toolCallId ? { ...tool, result: formatResult(event.content), status: 'complete' } : tool) }))
+      },
+      onSubagentStartedEvent: ({ event }) => {
+        updateMessage(index, (item) => {
+          const subagents = item.subagents || []
+          if (subagents.some((subagent) => subagent.id === event.subagentRunId)) return item
+          return { ...item, pending: true, status: 'subagent', subagents: [...subagents, { id: event.subagentRunId, name: event.name, status: 'running' }] }
+        })
+        setRunStep(`正在运行子智能体 ${event.name}…`)
+      },
+      onSubagentFinishedEvent: ({ event }) => {
+        updateMessage(index, (item) => ({ ...item, subagents: (item.subagents || []).map((subagent) => subagent.id === event.subagentRunId ? { ...subagent, status: 'complete' } : subagent) }))
+      },
+      onSubagentErrorEvent: ({ event }) => {
+        updateMessage(index, (item) => ({ ...item, subagents: (item.subagents || []).map((subagent) => subagent.id === event.subagentRunId ? { ...subagent, status: 'error', message: event.message } : subagent) }))
+      },
+      onRunFinishedEvent: async (params) => {
+        if (params.outcome === 'interrupt') {
+          const interrupt = params.interrupts[0]
+          if (!interrupt) return
+          const value = interruptValue(interrupt)
+          const view = { id: interrupt.id, value, message: interrupt.message || interrupt.reason, resolved: false }
+          const isQuestion = Boolean(interrupt.responseSchema || (value && typeof value === 'object' && (value as Record<string, unknown>).type === 'question'))
+          updateMessage(index, (item) => ({ ...item, pending: false, status: 'waiting', ...(isQuestion ? { question: view } : { approval: view }) }))
+          setRunStatus('waiting')
+          setRunStep('等待你的操作')
+          return
+        }
+        if (params.outcome === 'cancelled') {
+          updateMessage(index, (item) => ({ ...item, pending: false, status: 'cancelled' }))
+          setRunStatus('cancelled')
+          setRunStep('已停止')
+          return
+        }
+        updateMessage(index, (item) => ({ ...item, pending: false, status: 'completed' }))
+        setRunStatus('completed')
+        setRunStep('已完成')
+        await bindThread(params.event.threadId)
+      },
+      onRunErrorEvent: ({ event }) => {
+        setRunStatus('error')
+        setRunStep('运行失败')
+        updateMessage(index, (item) => ({ ...item, pending: false, status: 'error', content: item.content || `请求失败：${event.message}` }))
+      },
+      onCustomEvent: ({ event }) => {
+        const legacy = event as any
+        if (legacy.name !== 'on_interrupt') return
+        const value = legacy.value
+        updateMessage(index, (item) => ({ ...item, pending: false, status: 'waiting', approval: { id: legacy.interruptId || `legacy-${Date.now()}`, value, resolved: false } }))
+        setRunStatus('waiting')
+        setRunStep('等待你的操作')
+      },
+    }
+    await agent.runAgent({ ...parameters, abortController: controller }, subscriber)
+  }
+
+  const newChat = () => {
+    abortRef.current?.abort()
+    agentRef.current = null
+    pendingThreadRef.current = null
+    setCurrent(null); setDraftAgent(null); setMessages([]); setSelected(null); setQuestionDrafts({}); setPicker(true); setRunStatus('idle'); setRunStep(''); setError('')
+  }
+
+  const loadConversation = async (conversation: Conversation) => {
+    abortRef.current?.abort()
+    setCurrent(conversation); setDraftAgent(null); setSelected(agents.find((a) => a.id === conversation.agent_id) || null); setQuestionDrafts({}); setRunStatus('idle'); setRunStep('')
+    try {
+      const data = await api<{ conversation: Conversation; messages: ChatMessage[] }>(`/api/conversations/${conversation.thread_id}/messages`)
+      setMessages(data.messages)
+      agentRef.current = createAgent(conversation.thread_id, data.messages)
+      pendingThreadRef.current = conversation.thread_id
+    } catch (e) { setError((e as Error).message) }
+  }
+
+  const chooseAgent = () => { if (!selected) return; agentRef.current = null; setDraftAgent(selected); setMessages([]); pendingThreadRef.current = null; setPicker(false); setError('') }
+  const refreshAgent = async () => { if (!currentAgent) return; setRefreshing(true); try { const result = await api<{ version: number }>(`/api/agents/${currentAgent.id}/refresh`, { method: 'POST' }); setError(`已刷新 ${currentAgent.name} 的运行时缓存，当前版本 v${result.version}；已开始的会话仍保持原版本。`) } catch (e) { setError((e as Error).message) } finally { setRefreshing(false) } }
+
+  const send = async () => {
+    const text = input.trim(); if (!text || busy || !currentAgent) return
+    const assistantIndex = messages.length + 1
+    const threadId = current?.thread_id || pendingThreadRef.current || crypto.randomUUID()
+    pendingThreadRef.current = threadId
+    const agent = agentRef.current || createAgent(threadId)
+    agentRef.current = agent
+    const controller = new AbortController(); abortRef.current = controller
+    const agentId = current?.agent_id || currentAgent.id
+    agent.addMessage({ id: crypto.randomUUID(), role: 'user', content: text })
+    setInput(''); setBusy(true); setRunStatus('running'); setRunStep('准备运行…')
+    setMessages((items) => [...items, { role: 'user', content: text }, { role: 'agent', content: '', pending: true, status: 'working' }])
+    try {
+      await runAgent(agent, assistantIndex, controller, { runId: crypto.randomUUID(), forwardedProps: { agent_id: agentId } })
+    } catch (e) {
+      if (!controller.signal.aborted) { setRunStatus('error'); setRunStep('运行失败'); setError((e as Error).message); updateMessage(assistantIndex, (item) => ({ ...item, content: item.content || `请求失败：${(e as Error).message}`, pending: false, status: 'error' })) }
+    } finally { if (abortRef.current === controller) abortRef.current = null; setBusy(false); finishRun() }
+  }
+
+  const stopRun = () => {
+    agentRef.current?.abortRun()
+    abortRef.current?.abort(); abortRef.current = null; setBusy(false); setRunStatus('cancelled'); setRunStep('已停止')
+    setMessages((items) => items.map((item) => item.pending ? { ...item, pending: false, status: 'cancelled' } : item))
+  }
+
+  const resume = async (index: number, entry: Record<string, unknown>) => {
+    const threadId = current?.thread_id || pendingThreadRef.current
+    if (!threadId || busy || !agentRef.current) return
+    const controller = new AbortController(); abortRef.current = controller; setBusy(true); setRunStatus('running'); setRunStep('正在提交恢复信息…')
+    updateMessage(index, (item) => ({ ...item, pending: true, ...(item.approval ? { approval: { ...item.approval, resolved: true } } : {}), ...(item.question ? { question: { ...item.question, resolved: true } } : {}) }))
+    try { await runAgent(agentRef.current, index, controller, { runId: crypto.randomUUID(), resume: [entry], forwardedProps: { agent_id: current?.agent_id || currentAgent?.id } }) }
+    catch (e) { if (!controller.signal.aborted) { setRunStatus('error'); setError((e as Error).message); updateMessage(index, (item) => ({ ...item, pending: false, status: 'error' })) } }
+    finally { if (abortRef.current === controller) abortRef.current = null; setBusy(false); finishRun() }
+  }
+
+  const resumeApproval = (index: number, approved: boolean) => {
+    const interrupt = messages[index]?.approval
+    if (!interrupt?.id) return
+    return resume(index, { interruptId: interrupt.id, status: 'resolved', payload: { decisions: [{ type: approved ? 'approve' : 'reject' }] } })
+  }
+
+  const resumeQuestion = (index: number) => {
+    const interrupt = messages[index]?.question; const response = questionDrafts[index]?.trim()
+    if (!interrupt?.id || !response) return
+    return resume(index, { interruptId: interrupt.id, status: 'resolved', payload: { selected: response, custom: response } })
+  }
+
+  if (!user) return <AuthGate onSuccess={setUser} />
+  return <div className="app-shell chat-shell premium-light"><aside className={`sidebar ${showHistory ? '' : 'collapsed'}`}><div className="sidebar-top"><Brand compact /><button className="icon-button hide-desktop" onClick={() => setShowHistory(!showHistory)}><Menu size={17} /></button></div><button className="new-chat primary" onClick={newChat}><Plus size={17} />新建聊天</button><div className="sidebar-label">最近对话 <span>{conversations.length}</span></div><div className="conversation-list">{conversations.map((conversation) => <button key={conversation.thread_id} className={`conversation-row ${current?.thread_id === conversation.thread_id ? 'active' : ''}`} onClick={() => loadConversation(conversation)}><MessageSquare size={15} /><span>{conversation.title}</span><small>v{conversation.agent_version}</small></button>)}</div><div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{user.username?.slice(0, 1).toUpperCase()}</div><div><strong>{user.username}</strong><span>个人工作区</span></div><button className="icon-button" onClick={async () => { await api('/api/logout', { method: 'POST' }); setUser(null) }}><LogOut size={15} /></button></div></div></aside><main className="chat-main"><header className="topbar"><div className="mobile-brand"><Brand compact /></div><div className="chat-context">{current || draftAgent ? <><div className="context-agent">{currentAgent?.icon || '✦'}</div><div><strong>{currentAgent?.name || '智能体会话'}</strong><span><LockKeyhole size={12} />{current ? `会话已锁定 · v${current.agent_version}` : '已选择 · 发送第一条消息后锁定'}</span></div></> : <div><strong>开始一段新对话</strong><span>先选择智能体，再发送第一条消息</span></div>}</div><div className="top-actions">{current && <button className="ghost-button" onClick={refreshAgent} disabled={refreshing}><RefreshCw size={15} className={refreshing ? 'spin' : ''} />刷新运行时</button>}<button className="icon-button hide-mobile" onClick={() => setShowHistory(!showHistory)}><Menu size={17} /></button></div></header><section className="chat-canvas">{!current && !draftAgent ? <EmptyState icon={Bot} title="选择一个智能体开始" body="每个会话会固定使用所选智能体的配置版本，确保上下文与工具权限稳定。" action={<button className="primary" onClick={() => setPicker(true)}><WandSparkles size={16} />选择智能体</button>} /> : <div className="message-stack">{messages.length === 0 && <div className="welcome-card"><div className="welcome-orb"><Sparkles size={25} /></div><div><div className="eyebrow">AGENT READY · {current?.runtime_key || 'WAITING FOR FIRST MESSAGE'}</div><h2>你好，我是 {currentAgent?.name || '你的智能体'}</h2><p>{current ? '我会在这个会话中持续使用同一份配置。你可以直接描述目标，也可以让我先规划。' : '已选择智能体；发送第一条消息后，系统会创建并锁定本次会话。'}</p></div></div>}{messages.map((message, index) => <div className={`message ${message.role}`} key={`${index}-${message.content.slice(0, 8)}`}><div className="message-avatar">{message.role === 'user' ? user.username?.slice(0, 1).toUpperCase() : currentAgent?.icon || '✦'}</div><div className="message-body">{message.role === 'agent' && message.reasoning && <details className="reasoning"><summary>思考摘要</summary><MarkdownContent content={message.reasoning} visualizations={false} /></details>}{message.subagents?.map((subagent) => <div className={`tool-call-card ${subagent.status}`} key={subagent.id}><div className="tool-call-head"><Bot size={13} /><strong>子智能体 · {subagent.name}</strong><span>{subagent.status === 'running' ? '执行中' : subagent.status === 'error' ? '失败' : '已完成'}</span></div>{subagent.message && <pre>{subagent.message}</pre>}</div>)}{message.toolCalls?.map((tool) => <RegisteredToolCard key={tool.id} name={tool.name} status={tool.status} parameters={tool.args} result={tool.result} />)} <div className="message-text">{message.content ? <MarkdownContent content={message.content} pending={message.pending} visualizations={message.role === 'agent'} /> : message.pending ? <span className="typing"><i /><i /><i /></span> : ''}</div>{message.pending && <div className="agent-progress"><span className="progress-dot" />{message.status === 'tool' ? '正在执行工具…' : message.status === 'subagent' ? '正在运行子智能体…' : runStep || '正在处理…'}</div>}{message.approval && <div className="interrupt-card"><div><strong>需要人工审核</strong><span>{message.approval.message || interruptText(message.approval.value)}</span></div>{message.approval.resolved ? <em>已提交决定</em> : <div className="interrupt-actions"><button className="ghost-button" disabled={busy} onClick={() => resumeApproval(index, false)}>拒绝</button><button className="primary" disabled={busy} onClick={() => resumeApproval(index, true)}><Check size={14} />批准</button></div>}</div>}{message.question && <div className="interrupt-card"><div><strong>智能体需要补充信息</strong><span>{message.question.message || interruptText(message.question.value)}</span></div>{message.question.resolved ? <em>已提交回答</em> : <div className="interrupt-actions"><input value={questionDrafts[index] || ''} onChange={(e) => setQuestionDrafts({ ...questionDrafts, [index]: e.target.value })} placeholder="输入回答…" /><button className="primary" disabled={busy || !questionDrafts[index]?.trim()} onClick={() => resumeQuestion(index)}>继续</button></div>}</div>}</div></div>)}</div>}</section>{(current || draftAgent) && <form className="composer" onSubmit={(e) => { e.preventDefault(); if (!busy) send() }}><div className="composer-lock"><LockKeyhole size={13} />{current ? `${currentAgent?.name || '智能体'} · 配置 v${current.agent_version} · 不可切换` : `${currentAgent?.name || '智能体'} · 发送首条消息后锁定`}</div><div className="composer-row"><textarea value={input} onChange={(e) => setInput(e.target.value)} placeholder="告诉智能体你想完成什么…" rows={1} disabled={busy} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (!busy) send() } }} /><button type={busy ? 'button' : 'submit'} className={`send-button ${busy ? 'stop-button' : ''}`} disabled={!busy && !input.trim()} onClick={busy ? stopRun : undefined}>{busy ? <Square size={16} /> : <Send size={17} />}</button></div><div className="composer-hint"><span>{busy ? '正在运行 · 点击方形按钮停止' : 'Enter 发送 · Shift + Enter 换行'}</span><span><ShieldCheck size={13} />工具权限由当前 Agent 配置控制</span></div></form>}</main>{picker && <AgentPicker agents={agents} selected={selected} setSelected={setSelected} onClose={() => setPicker(false)} onConfirm={chooseAgent} busy={busy} locked={Boolean(current)} />}{error && <Toast message={error} onClose={() => setError('')} />}</div>
+}
+
+function AgentPicker({ agents, selected, setSelected, onClose, onConfirm, busy, locked }: { agents: Agent[]; selected: Agent | null; setSelected: (agent: Agent) => void; onClose: () => void; onConfirm: () => void; busy: boolean; locked?: boolean }) {
+  const [query, setQuery] = useState(''); const visible = agents.filter((agent) => `${agent.name}${agent.description}`.toLowerCase().includes(query.toLowerCase()))
+  return <div className="modal-backdrop"><div className="modal picker-modal"><div className="modal-header"><div><div className="eyebrow">AGENT CATALOG</div><h2>{locked ? '当前会话智能体' : '选择智能体'}</h2></div><button className="icon-button" onClick={onClose}><X size={17} /></button></div>{locked && <div className="notice"><LockKeyhole size={15} />会话已经开始，智能体不可切换；刷新只会影响后续新会话。</div>}<div className="search-box"><Search size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索智能体" /></div><div className="agent-picker-list">{visible.length ? visible.map((agent) => <button key={agent.id} className={`agent-option ${selected?.id === agent.id ? 'selected' : ''}`} onClick={() => !locked && setSelected(agent)}><div className="agent-icon">{agent.icon}</div><div><strong>{agent.name}</strong><p>{agent.description || '可配置的 Deep Agent'}</p><small>v{agent.version} · {agent.status === 'published' ? '可用' : agent.status}</small></div>{selected?.id === agent.id && <Check size={17} />}</button>) : <EmptyState icon={Bot} title="没有可用智能体" body="请联系管理员发布一个智能体。" />}</div>{!locked && <div className="modal-footer"><span className="muted">选择后，首条消息提交即锁定</span><button className="primary" disabled={!selected || busy} onClick={onConfirm}>{busy ? '正在准备…' : '开始对话'}<ArrowUpRight size={15} /></button></div>}</div></div>
+}
+
+function AdminApp() {
+  const [user, setUser] = useState<any | null>(null); const [tab, setTab] = useState<AdminTab>('overview'); const [toast, setToast] = useState(''); const [mobileNav, setMobileNav] = useState(false)
+  useEffect(() => { api<any>('/api/admin/providers').then(() => setUser({ ok: true })).catch(() => setUser(null)) }, [])
+  if (!user) return <AuthGate admin onSuccess={setUser} />
+  return <div className="admin-shell admin-light"><aside className={`admin-nav ${mobileNav ? 'open' : ''}`}><div className="admin-nav-head"><Brand /><button className="icon-button mobile-only" onClick={() => setMobileNav(false)}><X size={17} /></button></div><div className="admin-nav-group"><div className="eyebrow nav-caption">控制台</div><AdminNavItem icon={LayoutDashboard} label="总览工作台" active={tab === 'overview'} onClick={() => { setTab('overview'); setMobileNav(false) }} /></div><div className="admin-nav-group"><div className="eyebrow nav-caption">智能体工作室</div><AdminNavItem icon={Bot} label="智能体配置" active={tab === 'agents'} onClick={() => { setTab('agents'); setMobileNav(false) }} /></div><div className="admin-nav-group"><div className="eyebrow nav-caption">资源库</div><AdminNavItem icon={Gauge} label="模型资源" active={tab === 'models'} onClick={() => { setTab('models'); setMobileNav(false) }} /><AdminNavItem icon={Server} label="MCP 工具连接" active={tab === 'mcp'} onClick={() => { setTab('mcp'); setMobileNav(false) }} /><AdminNavItem icon={FileCode2} label="Skills 能力包" active={tab === 'skills'} onClick={() => { setTab('skills'); setMobileNav(false) }} /></div><div className="admin-nav-foot"><div className="health-dot"><span />管理服务已连接</div><button className="nav-logout" onClick={async () => { await api('/api/admin/logout', { method: 'POST' }); setUser(null) }}><LogOut size={15} />退出后台</button></div></aside><main className="admin-main"><header className="admin-topbar"><button className="icon-button mobile-only" onClick={() => setMobileNav(true)} aria-label="打开导航"><Menu size={18} /></button><div className="admin-page-title"><div className="eyebrow">DEEP AGENT STUDIO / {tab === 'overview' ? 'WORKSPACE' : tab === 'agents' ? 'AGENT STUDIO' : 'RESOURCE LIBRARY'}</div><h1>{tab === 'overview' ? '总览工作台' : tab === 'agents' ? '智能体配置' : tab === 'models' ? '模型资源' : tab === 'mcp' ? 'MCP 工具连接' : 'Skills 能力包'}</h1><p>{tab === 'overview' ? '资源健康与近期运行一览。' : tab === 'agents' ? '组合模型、工具与运行策略，管理智能体配置和发布版本。' : tab === 'models' ? '管理供应商连接、模型目录与连通性。' : tab === 'mcp' ? '连接外部工具服务，并检查可用工具。' : '管理可复用的 Skill 能力包。'}</p></div><div className="top-actions"><span className="status-chip"><span />PostgreSQL 已连接</span></div></header><div className="admin-content">{tab === 'overview' && <Overview onNavigate={setTab} />}{tab === 'agents' && <AgentsPanel onToast={setToast} />}{tab === 'models' && <ModelsPanel onToast={setToast} />}{tab === 'mcp' && <McpPanel onToast={setToast} />}{tab === 'skills' && <SkillsPanel onToast={setToast} />}</div></main>{toast && <Toast message={toast} onClose={() => setToast('')} />}</div>
+}
+
+function AdminNavItem({ icon: Icon, label, active, onClick }: { icon: any; label: string; active: boolean; onClick: () => void }) { return <button className={`admin-nav-item ${active ? 'active' : ''}`} onClick={onClick}><Icon size={17} /><span>{label}</span>{active && <ChevronDown size={14} className="nav-caret" />}</button> }
+
+function Overview({ onNavigate }: { onNavigate: (tab: AdminTab) => void }) {
+  const [data, setData] = useState<{ agents: Agent[]; models: Model[]; mcps: Mcp[]; skills: Skill[] } | null>(null)
+  useEffect(() => { Promise.all([api<{ items: Agent[] }>('/api/admin/agents'), api<{ items: Model[] }>('/api/admin/models'), api<{ items: Mcp[] }>('/api/admin/mcps'), api<{ items: Skill[] }>('/api/admin/skills')]).then(([agents, models, mcps, skills]) => setData({ agents: agents.items, models: models.items, mcps: mcps.items, skills: skills.items })) }, [])
+  const stats = [{ label: '已发布智能体', value: data?.agents.filter((a) => a.status === 'published').length ?? '—', icon: Bot, tone: 'violet' }, { label: '可用模型', value: data?.models.filter((m) => m.enabled).length ?? '—', icon: Gauge, tone: 'blue' }, { label: 'MCP 连接', value: data?.mcps.filter((m) => m.health_status === 'healthy').length ?? '—', icon: Server, tone: 'green' }, { label: '已加载 Skills', value: data?.skills.filter((s) => s.enabled).length ?? '—', icon: FileCode2, tone: 'amber' }]
+  return <div className="overview"><div className="hero-strip"><div><div className="eyebrow">GOOD MORNING, BUILDER</div><h2>把 Agent 变成产品能力。</h2><p>从模型、工具到 Skill，所有运行时依赖都在这里版本化管理。</p></div><div className="hero-graphic"><div className="pulse-ring" /><Sparkles size={31} /></div></div><div className="stat-grid">{stats.map(({ label, value, icon: Icon, tone }) => <div className="stat-card" key={label}><div className={`stat-icon ${tone}`}><Icon size={18} /></div><span>{label}</span><strong>{value}</strong><small><Activity size={12} />实时资源状态</small></div>)}</div><div className="overview-grid"><div className="panel-card quick-panel"><div className="panel-title"><div><div className="eyebrow">QUICK START</div><h3>下一步做什么？</h3></div><Zap size={18} /></div><QuickAction icon={Bot} title="创建一个智能体" body="组合模型、MCP 与 Skill" onClick={() => onNavigate('agents')} /><QuickAction icon={Server} title="验证 MCP Server" body="发现工具并检查健康状态" onClick={() => onNavigate('mcp')} /><QuickAction icon={FileCode2} title="上传一个 Skill" body="让 Agent 按需加载新能力" onClick={() => onNavigate('skills')} /></div><div className="panel-card architecture-panel"><div className="panel-title"><div><div className="eyebrow">RUNTIME ARCHITECTURE</div><h3>一次配置，持续复用</h3></div><ExternalLink size={16} /></div><div className="architecture-flow"><div><Bot size={17} /><span>Agent Config</span></div><i /><div><SquareTerminal size={17} /><span>Deep Agent</span></div><i /><div><Database size={17} /><span>LangGraph State</span></div></div><p>会话固定绑定 <code>agent_id + config_version</code>，旧会话与新发布版本彼此隔离。</p></div></div></div>
+}
+function QuickAction({ icon: Icon, title, body, onClick }: { icon: any; title: string; body: string; onClick: () => void }) { return <button className="quick-action" onClick={onClick}><div className="quick-icon"><Icon size={17} /></div><div><strong>{title}</strong><span>{body}</span></div><ArrowUpRight size={16} /></button> }
+
+function AgentsPanel({ onToast }: { onToast: (s: string) => void }) {
+  const [agents, setAgents] = useState<Agent[]>([]); const [models, setModels] = useState<Model[]>([]); const [mcps, setMcps] = useState<Mcp[]>([]); const [skills, setSkills] = useState<Skill[]>([]); const [editing, setEditing] = useState<any | null>(null); const [query, setQuery] = useState('')
+  const load = () => Promise.all([api<{ items: Agent[] }>('/api/admin/agents'), api<{ items: Model[] }>('/api/admin/models'), api<{ items: Mcp[] }>('/api/admin/mcps'), api<{ items: Skill[] }>('/api/admin/skills')]).then(([a, m, c, s]) => { setAgents(a.items); setModels(m.items); setMcps(c.items); setSkills(s.items) })
+  useEffect(() => { load() }, [])
+  if (editing) return <AgentEditor initial={editing.id ? editing : null} models={models} mcps={mcps} skills={skills} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); onToast('智能体草稿已保存') }} onToast={onToast} />
+  const visible = agents.filter((agent) => `${agent.name}${agent.description}`.toLowerCase().includes(query.toLowerCase()))
+  return <section className="resource-panel"><PanelHeading eyebrow="AGENT CATALOG" title="智能体列表" body="以版本化配置发布 Deep Agent，用户会话绑定发布时的版本。" action={<button className="primary" onClick={() => setEditing({})}><Plus size={16} />新建智能体</button>} /><div className="toolbar"><div className="search-box"><Search size={16} /><input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="搜索智能体" /></div><span className="muted">{agents.length} 个配置 · {agents.filter((a) => a.status === 'published').length} 个已发布</span></div><div className="resource-grid">{visible.map((agent) => <div className="resource-card agent-resource" key={agent.id}><div className="resource-card-top"><div className="agent-icon large">{agent.icon}</div><span className={`state-badge ${agent.status}`}>{agent.status === 'published' ? '已发布' : agent.status === 'disabled' ? '已禁用' : '草稿'}</span></div><h3>{agent.name}</h3><p>{agent.description || '暂无描述'}</p><div className="card-meta"><span>v{agent.version}</span><span>{agent.mcp_ids?.length || 0} MCP</span><span>{agent.skill_ids?.length || 0} Skill</span></div><div className="card-actions"><button className="ghost-button" onClick={async () => { const data = await api<any>(`/api/admin/agents/${agent.id}`); setEditing(data) }}><Settings2 size={14} />编辑配置</button><button className="icon-button" onClick={async () => { await api(`/api/admin/agents/${agent.id}/status`, { method: 'POST', body: JSON.stringify({ enabled: agent.status !== 'published' }) }); load(); onToast('智能体状态已更新') }}>{agent.status === 'published' ? <LockKeyhole size={15} /> : <Check size={15} />}</button></div></div>)}</div>{!visible.length && <EmptyState icon={Bot} title="没有匹配的智能体" body="尝试调整搜索关键词，或创建一个新的 Agent。" />}</section>
+}
+
+function AgentRuntimeFields({ form, update }: { form: any; update: (key: string, value: any) => void }) {
+  const summary = form.summary || {}
+  const [subagentsText, setSubagentsText] = useState(JSON.stringify(form.subagents || [], null, 2))
+  const [subagentsError, setSubagentsError] = useState('')
+  useEffect(() => setSubagentsText(JSON.stringify(form.subagents || [], null, 2)), [form.subagents])
+  const setSummary = (key: string, value: any) => {
+    const next = { ...summary, [key]: value }
+    update('summary', next)
+  }
+  const triggerRows = Array.isArray(summary.trigger)
+    ? summary.trigger.filter((item: any) => Array.isArray(item) && item.length >= 2).map((item: any[]) => ({ kind: String(item[0]), value: Number(item[1]) }))
+    : []
+  const advancedTrigger = !Array.isArray(summary.trigger) ? JSON.stringify(summary.trigger || {}, null, 2) : ''
+  const setTriggerRow = (index: number, key: 'kind' | 'value', value: string | number) => {
+    const next = triggerRows.map((row: { kind: string; value: number }, rowIndex: number) => rowIndex === index ? { ...row, [key]: value } : row)
+    setSummary('trigger', next.map((row: { kind: string; value: number }) => [row.kind, Number(row.value)]))
+  }
+  const removeTriggerRow = (index: number) => setSummary('trigger', triggerRows.filter((_: unknown, rowIndex: number) => rowIndex !== index).map((row: { kind: string; value: number }) => [row.kind, row.value]))
+  const addTriggerRow = () => setSummary('trigger', [...triggerRows, ['tokens', 800000]])
+  const commitSubagents = () => {
+    try {
+      const parsed = JSON.parse(subagentsText)
+      if (!Array.isArray(parsed)) throw new Error('必须是数组')
+      update('subagents', parsed)
+      setSubagentsError('')
+    } catch (error) {
+      setSubagentsError(`Subagents JSON 无效：${(error as Error).message}`)
+    }
+  }
+  const keepKind = summary.keep?.[0] || 'messages'
+  const keepValue = summary.keep?.[1] ?? 20
+  const truncate = summary.truncate_args_settings || {}
+  return <>
+    <div className="form-card">
+      <FormSection icon={Database} title="运行时与存储" body="配置 Agent 的工作区、长期记忆和子智能体；上下文摘要已单独拆分到下方。" />
+      <div className="field-grid"><label>Backend 类型<select value={form.backend?.type || 'project'} onChange={(e) => update('backend', e.target.value === 'state' ? { type: 'state' } : { type: 'project', virtual_mode: true })}><option value="project">用户隔离 Workspace（Web）</option><option value="state">StateBackend（仅临时文件）</option></select></label><label>记忆路径<input value={(form.memory_paths || []).join(', ')} onChange={(e) => update('memory_paths', e.target.value.split(',').map((item: string) => item.trim()).filter(Boolean))} placeholder="/memories/user, /memories/team" /></label></div>
+      <label>Subagents 配置（JSON 数组）<textarea className="code-editor" value={subagentsText} onChange={(e) => setSubagentsText(e.target.value)} onBlur={commitSubagents} rows={7} spellCheck={false} placeholder='[{"name":"researcher","description":"负责检索资料","system_prompt":"..."}]' /></label>{subagentsError ? <div className="inline-error"><CircleAlert size={14} />{subagentsError}</div> : <small>留空表示不挂载子智能体；保存或离开输入框时会校验 JSON。</small>}
+      <div className="notice small"><CircleHelp size={14} />Web 服务端使用按用户隔离的磁盘 workspace，普通文件不会跨用户共享；/memories/ 与 /skills/ 继续由 StoreBackend 管理。</div>
+    </div>
+    <div className="form-card">
+      <FormSection icon={Sparkles} title="上下文摘要" body="这些字段直接对应 SummarizationMiddleware；摘要触发条件按列表使用 OR 逻辑。" />
+      <label className="toggle-line"><input type="checkbox" checked={summary.enabled !== false} onChange={(e) => setSummary('enabled', e.target.checked)} />启用上下文摘要</label>
+      <div className="subsection-head"><strong>触发条件</strong><button className="ghost-button" type="button" onClick={addTriggerRow}>添加条件</button></div>
+      {triggerRows.map((row: { kind: string; value: number }, index: number) => <div className="field-grid" key={`${index}-${row.kind}`}><label>条件类型<select value={row.kind} onChange={(e) => setTriggerRow(index, 'kind', e.target.value)}><option value="tokens">tokens：上下文 token 数</option><option value="messages">messages：消息条数</option><option value="fraction">fraction：上下文占比</option></select></label><label>阈值<input type="number" min="0.01" step={row.kind === 'fraction' ? '0.01' : '1'} value={row.value} onChange={(e) => setTriggerRow(index, 'value', Number(e.target.value))} /></label><button className="text-button" type="button" onClick={() => removeTriggerRow(index)}>移除此条件</button></div>)}
+      {!Array.isArray(summary.trigger) && <label>高级触发条件（JSON，对象表示 AND 语义）<textarea className="code-editor" value={advancedTrigger} onChange={(e) => { try { setSummary('trigger', JSON.parse(e.target.value)) } catch { /* wait for valid JSON */ } }} rows={4} spellCheck={false} /></label>}
+      {!triggerRows.length && <div className="empty-inline">未配置触发条件，不会自动摘要。</div>}
+      <div className="field-grid"><label>保留策略<select value={keepKind} onChange={(e) => setSummary('keep', [e.target.value, keepValue])}><option value="messages">messages：保留消息条数</option><option value="fraction">fraction：保留上下文比例</option></select></label><label>保留值<input type="number" min="0.01" step={keepKind === 'fraction' ? '0.01' : '1'} value={keepValue} onChange={(e) => setSummary('keep', [keepKind, Number(e.target.value)])} /></label></div>
+      <label>生成摘要最多使用 token 数<input type="number" min="1" value={summary.trim_tokens_to_summarize ?? 4000} onChange={(e) => setSummary('trim_tokens_to_summarize', Number(e.target.value))} /><small>对应 trim_tokens_to_summarize；只限制生成摘要时送入摘要模型的历史内容量。</small></label>
+      <label>摘要提示词（可选）<textarea className="prompt-editor" value={summary.summary_prompt || ''} onChange={(e) => setSummary('summary_prompt', e.target.value)} rows={6} placeholder="留空使用 Deep Agents 默认摘要提示词。" /></label>
+      <details className="advanced-config"><summary>高级：工具参数截断</summary><label className="toggle-line"><input type="checkbox" checked={Boolean(truncate.trigger)} onChange={(e) => setSummary('truncate_args_settings', e.target.checked ? { trigger: ['messages', 50], keep: ['messages', 20], max_length: 2000, truncation_text: '...(argument truncated)' } : null)} />启用旧消息中的工具参数截断</label>{truncate.trigger && <><div className="field-grid"><label>截断触发条件（JSON）<input value={JSON.stringify(truncate.trigger)} onChange={(e) => { try { setSummary('truncate_args_settings', { ...truncate, trigger: JSON.parse(e.target.value) }) } catch { /* wait for valid JSON */ } }} /></label><label>保留条件（JSON）<input value={JSON.stringify(truncate.keep || ['messages', 20])} onChange={(e) => { try { setSummary('truncate_args_settings', { ...truncate, keep: JSON.parse(e.target.value) }) } catch { /* wait for valid JSON */ } }} /></label></div><div className="field-grid"><label>参数最大字符数<input type="number" min="1" value={truncate.max_length ?? 2000} onChange={(e) => setSummary('truncate_args_settings', { ...truncate, max_length: Number(e.target.value) })} /></label><label>截断替换文本<input value={truncate.truncation_text ?? '...(argument truncated)'} onChange={(e) => setSummary('truncate_args_settings', { ...truncate, truncation_text: e.target.value })} /></label></div></>}</details>
+    </div>
+  </>
+}
+
+function AgentEditor({ initial, models, mcps, skills, onClose, onSaved, onToast }: { initial: any; models: Model[]; mcps: Mcp[]; skills: Skill[]; onClose: () => void; onSaved: () => void; onToast: (s: string) => void }) {
+  const config = initial?.config || {}
+  const [form, setForm] = useState<any>({ name: initial?.name || '', icon: initial?.icon || '✦', description: initial?.description || '', system_prompt: config.system_prompt || '', model_id: initial?.model_id || '', backend: config.backend || { type: 'project', virtual_mode: true }, mcp_ids: config.mcp_ids || [], skill_ids: config.skill_ids || [], summary: config.summary || { enabled: true, trigger: [['tokens', 800000]], keep: ['messages', 20], trim_tokens_to_summarize: 4000, summary_prompt: '', truncate_args_settings: null }, tool_policies: config.tool_policies || Object.fromEntries(toolDefaults.map((tool) => [tool, { mode: tool === 'execute' ? 'disabled' : 'approval' }])), subagents: config.subagents || [], memory_paths: config.memory_paths || [], expected_version: initial?.version })
+  const [saving, setSaving] = useState(false)
+  const update = (key: string, value: any) => setForm((current: any) => ({ ...current, [key]: value }))
+  const toggle = (key: 'mcp_ids' | 'skill_ids', id: string) => update(key, form[key].includes(id) ? form[key].filter((item: string) => item !== id) : [...form[key], id])
+  const save = async (publish = false) => { setSaving(true); try { const response = await api<any>(initial?.id ? `/api/admin/agents/${initial.id}` : '/api/admin/agents', { method: initial?.id ? 'PUT' : 'POST', body: JSON.stringify(form) }); if (publish) await api(`/api/admin/agents/${response.id}/publish`, { method: 'POST', body: JSON.stringify({ expected_version: response.version }) }); onSaved() } catch (e) { onToast((e as Error).message) } finally { setSaving(false) } }
+  return <section className="resource-panel editor-page"><div className="editor-head"><button className="back-button" onClick={onClose}>← 返回列表</button><div><div className="eyebrow">{initial?.id ? 'EDIT AGENT' : 'NEW AGENT'}</div><h2>{initial?.id ? '编辑智能体' : '创建智能体'}</h2></div><div className="editor-actions"><button className="ghost-button" onClick={() => save(false)} disabled={saving}><Save size={15} />保存草稿</button><button className="primary" onClick={() => save(true)} disabled={saving}><Sparkles size={15} />保存并发布</button></div></div><div className="editor-layout"><div className="editor-main"><div className="form-card"><FormSection icon={Bot} title="身份与模型" body="这些参数会进入 create_deep_agent 的基础配置。" /><div className="field-grid"><label>智能体名称<input value={form.name} onChange={(e) => update('name', e.target.value)} placeholder="例如：代码审查员" /></label><label>图标<input value={form.icon} onChange={(e) => update('icon', e.target.value)} maxLength={4} /></label></div><label>一句话描述<input value={form.description} onChange={(e) => update('description', e.target.value)} placeholder="告诉用户它最擅长什么" /></label><label>运行模型<select value={form.model_id} onChange={(e) => update('model_id', e.target.value)}><option value="">选择一个已验证模型</option>{models.map((model) => <option key={model.id} value={model.id}>{model.display_name} · {model.model_name}</option>)}</select></label><label>系统提示词<textarea className="prompt-editor" value={form.system_prompt} onChange={(e) => update('system_prompt', e.target.value)} placeholder="定义这个智能体的角色、边界和工作方式…" rows={8} /></label></div><AgentRuntimeFields form={form} update={update} /><div className="form-card"><FormSection icon={Server} title="MCP 工具连接" body="只展示已在后台注册的 Server；发布前建议先完成工具发现。" /><div className="select-grid">{mcps.map((mcp) => <ToggleCard key={mcp.id} checked={form.mcp_ids.includes(mcp.id)} onClick={() => toggle('mcp_ids', mcp.id)} icon={Server} title={mcp.name} body={`${mcp.health_status === 'healthy' ? '健康' : '待验证'} · ${mcp.transport}`} />)}</div>{!mcps.length && <p className="muted">还没有 MCP Server，请先创建资源。</p>}</div><div className="form-card"><FormSection icon={FileCode2} title="Skills 能力包" body="Deep Agents 会通过 SKILL.md 的渐进式披露按需加载能力。" /><div className="select-grid">{skills.map((skill) => <ToggleCard key={skill.id} checked={form.skill_ids.includes(skill.id)} onClick={() => toggle('skill_ids', skill.id)} icon={FileCode2} title={skill.name} body={`v${skill.version} · ${skill.validation_status}`} />)}</div></div><div className="form-card"><FormSection icon={ShieldCheck} title="工具权限与人工审核" body="映射到 Deep Agents 的 interrupt_on；需要审核的工具会通过 LangGraph checkpoint 暂停并恢复。" /><div className="policy-table"><div className="policy-row policy-head"><span>工具</span><span>执行策略</span></div>{toolDefaults.map((tool) => <div className="policy-row" key={tool}><code>{tool}</code><select value={form.tool_policies[tool]?.mode || 'auto'} onChange={(e) => update('tool_policies', { ...form.tool_policies, [tool]: { ...(form.tool_policies[tool] || {}), mode: e.target.value } })}><option value="auto">自动执行</option><option value="approval">需人工批准</option><option value="edit_approval">批准前可编辑</option><option value="disabled">禁用</option></select></div>)}</div></div></div><aside className="editor-side"><div className="sticky-card"><div className="eyebrow">LIVE CONFIG</div><div className="preview-agent"><div className="agent-icon large">{form.icon || '✦'}</div><div><strong>{form.name || '未命名智能体'}</strong><span>{initial?.id ? `当前 v${initial.version}` : '尚未保存'}</span></div></div><div className="config-summary"><span><Gauge size={14} />模型 <b>{models.find((m) => m.id === form.model_id)?.display_name || '未选择'}</b></span><span><Server size={14} />MCP <b>{form.mcp_ids.length} 个</b></span><span><FileCode2 size={14} />Skill <b>{form.skill_ids.length} 个</b></span><span><ShieldCheck size={14} />审核 <b>{Object.values(form.tool_policies).filter((item: any) => item.mode !== 'auto' && item.mode !== 'disabled').length} 个工具</b></span></div><div className="notice small"><CircleHelp size={14} />发布前会校验模型、MCP、Skill 的可用状态。</div></div></aside></div></section>
+}
+
+function ModelsPanel({ onToast }: { onToast: (s: string) => void }) { const [items, setItems] = useState<Model[]>([]); const [editing, setEditing] = useState<any | null>(null); const load = () => api<{ items: Model[] }>('/api/admin/models').then((data) => setItems(data.items)); useEffect(() => { load() }, []); if (editing) return <ModelEditor initial={editing.id ? editing : null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); onToast('模型配置已保存') }} onToast={onToast} />; return <section className="resource-panel"><PanelHeading eyebrow="MODEL REGISTRY" title="模型资源" body="为 Agent 提供统一的供应商、Base URL、API Key 和可用性检查。" action={<button className="primary" onClick={() => setEditing({})}><Plus size={16} />添加模型</button>} /><div className="resource-grid">{items.map((model) => <div className="resource-card" key={model.id}><div className="resource-card-top"><div className="provider-logo">{model.provider.slice(0, 2).toUpperCase()}</div><span className={`state-badge ${model.enabled ? 'published' : 'disabled'}`}>{model.enabled ? '可用' : '已禁用'}</span></div><h3>{model.display_name}</h3><p>{model.provider} · {model.model_name}</p><div className="card-meta"><span><KeyRound size={12} />{model.has_api_key ? '已配置 API Key' : '未配置 API Key'}</span><span>{model.base_url || '默认 Base URL'}</span></div><div className="card-actions"><button className="ghost-button" onClick={() => setEditing(model)}><Settings2 size={14} />详情与测试</button></div></div>)}</div></section> }
+function ModelEditor({ initial, onClose, onSaved, onToast }: { initial: any; onClose: () => void; onSaved: () => void; onToast: (s: string) => void }) {
+  const [providers, setProviders] = useState<any[]>([])
+  const [form, setForm] = useState<any>({ model_id: initial?.id || undefined, provider: initial?.provider || 'deepseek', model_name: initial?.model_name || '', display_name: initial?.display_name || '', base_url: initial?.base_url || '', api_key: '', config: initial?.config || {}, enabled: initial?.enabled ?? true })
+  const [models, setModels] = useState<any[]>([])
+  const [testing, setTesting] = useState(false)
+  const [balance, setBalance] = useState<any | null>(null)
+  useEffect(() => { api<{ items: any[] }>('/api/admin/providers').then((data) => setProviders(data.items)) }, [])
+  const provider = providers.find((item) => item.id === form.provider)
+  const save = async () => { try { await api(initial?.id ? `/api/admin/models/${initial.id}` : '/api/admin/models', { method: initial?.id ? 'PUT' : 'POST', body: JSON.stringify(form) }); onSaved() } catch (e) { onToast((e as Error).message) } }
+  const changeProvider = (providerId: string) => {
+    const next = providers.find((item) => item.id === providerId)
+    const { models_url: _modelsUrl, balance_url: _balanceUrl, ...providerConfig } = form.config || {}
+    setForm({ ...form, provider: providerId, base_url: next?.base_url || '', config: providerConfig })
+  }
+  const load = async () => { try { const data = await api<{ items: any[] }>('/api/admin/models/load', { method: 'POST', body: JSON.stringify(form) }); setModels(data.items) } catch (e) { onToast((e as Error).message) } }
+  const test = async () => { if (!initial?.id) { onToast('请先保存模型后再测试'); return }; setTesting(true); try { const data = await api<any>(`/api/admin/models/${initial.id}/test`, { method: 'POST' }); onToast(`连通成功：${data.preview}`) } catch (e) { onToast((e as Error).message) } finally { setTesting(false) } }
+  const queryBalance = async () => { if (!initial?.id) { onToast('请先保存模型后再查询余额'); return }; try { const data = await api<any>(`/api/admin/models/${initial.id}/balance`, { method: 'POST' }); setBalance(data); onToast(data.supported ? '余额查询成功' : data.message) } catch (e) { onToast((e as Error).message) } }
+  return <section className="resource-panel editor-page"><div className="editor-head"><button className="back-button" onClick={onClose}>← 返回列表</button><div><div className="eyebrow">MODEL CONNECTION</div><h2>{initial?.id ? '模型详情与测试' : '添加模型'}</h2></div><div className="editor-actions"><button className="ghost-button" onClick={test} disabled={testing}><TestTube2 size={15} />{testing ? '测试中…' : '连通性测试'}</button><button className="ghost-button" onClick={queryBalance}><Gauge size={15} />查询余额</button><button className="primary" onClick={save}><Save size={15} />保存模型</button></div></div><div className="form-card narrow-form"><FormSection icon={Gauge} title="供应商与模型" body="支持内置供应商，也支持 OpenAI 兼容自定义端点。" /><label>模型供应商<select value={form.provider} onChange={(e) => changeProvider(e.target.value)}>{providers.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>显示名称<input value={form.display_name} onChange={(e) => setForm({ ...form, display_name: e.target.value })} placeholder="例如：DeepSeek V3" /></label><label>模型 ID<div className="input-action"><input value={form.model_name} onChange={(e) => setForm({ ...form, model_name: e.target.value })} placeholder="例如：deepseek-chat" /><button className="ghost-button" onClick={load}><RefreshCw size={14} />加载模型</button></div></label>{models.length > 0 && <div className="model-suggestions">{models.map((item) => <button key={item.id} onClick={() => setForm({ ...form, model_name: item.id })}>{item.id}</button>)}</div>}<label>Base URL<input value={form.base_url} onChange={(e) => setForm({ ...form, base_url: e.target.value })} placeholder={provider?.base_url || 'https://api.example.com/v1'} /></label><label>模型列表接口（可选）<input value={form.config.models_url ?? ''} onChange={(e) => setForm({ ...form, config: { ...form.config, models_url: e.target.value } })} placeholder="默认使用 Base URL/models；百炼可填地域接口" /><small>用于厂商原生模型目录接口；留空时使用 OpenAI 兼容的 /models。</small></label><label>API Key<input type="password" value={form.api_key} onChange={(e) => setForm({ ...form, api_key: e.target.value })} placeholder={initial?.has_api_key ? '已配置，留空则保持不变' : '粘贴供应商 API Key'} autoComplete="new-password" /><small>API Key 会在服务端加密保存，不会回显；编辑已有模型时留空表示沿用原 Key。</small></label><label>余额接口（可选）<input value={form.config.balance_url ?? ''} onChange={(e) => setForm({ ...form, config: { ...form.config, balance_url: e.target.value } })} placeholder="仅填写供应商官方提供的 GET 接口" /><small>没有公开余额 API 的厂商请留空；页面会明确提示到控制台查询。</small></label><div className="field-grid"><label>Temperature<input type="number" value={form.config.temperature ?? 0} onChange={(e) => setForm({ ...form, config: { ...form.config, temperature: Number(e.target.value) } })} min="0" max="2" step="0.1" /></label><label>Timeout (秒)<input type="number" value={form.config.timeout ?? 120} onChange={(e) => setForm({ ...form, config: { ...form.config, timeout: Number(e.target.value) } })} min="1" max="600" /></label></div>{balance && <pre className="result-box">{JSON.stringify(balance, null, 2)}</pre>}</div></section>
+}
+
+function McpPanel({ onToast }: { onToast: (s: string) => void }) { const [items, setItems] = useState<Mcp[]>([]); const [editing, setEditing] = useState<any | null>(null); const load = () => api<{ items: Mcp[] }>('/api/admin/mcps').then((data) => setItems(data.items)); useEffect(() => { load() }, []); if (editing) return <McpEditor initial={editing.id ? editing : null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); onToast('MCP 配置已保存') }} onToast={onToast} />; return <section className="resource-panel"><PanelHeading eyebrow="MCP REGISTRY" title="MCP 工具连接" body="通过官方 LangChain MCP Adapter，把外部工具安全纳入 Deep Agent。" action={<button className="primary" onClick={() => setEditing({})}><Plus size={16} />添加 MCP</button>} /><div className="resource-grid">{items.map((mcp) => <div className="resource-card" key={mcp.id}><div className="resource-card-top"><div className="provider-logo mcp-logo"><Server size={17} /></div><span className={`state-badge ${mcp.health_status === 'healthy' ? 'published' : mcp.health_status === 'error' ? 'disabled' : 'draft'}`}>{mcp.health_status === 'healthy' ? '健康' : mcp.health_status === 'error' ? '异常' : '待验证'}</span></div><h3>{mcp.name}</h3><p>{mcp.endpoint || mcp.command || '未配置连接地址'}</p><div className="card-meta"><span>{mcp.transport}</span><span>{Object.keys(mcp.tools || {}).length} 个工具</span><span>{mcp.timeout_ms}ms</span></div><div className="card-actions"><button className="ghost-button" onClick={() => setEditing(mcp)}><Settings2 size={14} />详情</button><button className="icon-button" onClick={async () => { try { await api(`/api/admin/mcps/${mcp.id}/discover`, { method: 'POST' }); load(); onToast('工具发现成功') } catch (e) { onToast((e as Error).message) } }}><TestTube2 size={15} /></button></div></div>)}</div></section> }
+function McpEditor({ initial, onClose, onSaved, onToast }: { initial: any; onClose: () => void; onSaved: () => void; onToast: (s: string) => void }) { const [form, setForm] = useState<any>({ name: initial?.name || '', transport: initial?.transport || 'http', endpoint: initial?.endpoint || '', command: initial?.command || '', args: initial?.args || [], timeout_ms: initial?.timeout_ms || 30000, headers: initial?.headers || {}, enabled: initial?.enabled ?? true }); const [tools, setTools] = useState<any[]>(Object.values(initial?.tools || {})); const save = async () => { try { await api(initial?.id ? `/api/admin/mcps/${initial.id}` : '/api/admin/mcps', { method: initial?.id ? 'PUT' : 'POST', body: JSON.stringify(form) }); onSaved() } catch (e) { onToast((e as Error).message) } }; const discover = async () => { if (!initial?.id) { onToast('请先保存 MCP 后再验证'); return }; try { const data = await api<any>(`/api/admin/mcps/${initial.id}/discover`, { method: 'POST' }); setTools(Object.values(data.tools || {})); onToast(`发现 ${data.count} 个工具`) } catch (e) { onToast((e as Error).message) } }; return <section className="resource-panel editor-page"><div className="editor-head"><button className="back-button" onClick={onClose}>← 返回列表</button><div><div className="eyebrow">MCP CONNECTION</div><h2>{initial?.id ? 'MCP 详情与验证' : '添加 MCP Server'}</h2></div><div className="editor-actions"><button className="ghost-button" onClick={discover} disabled={!initial?.id}><TestTube2 size={15} />发现工具</button><button className="primary" onClick={save}><Save size={15} />保存连接</button></div></div><div className="editor-layout"><div className="editor-main"><div className="form-card narrow-form"><FormSection icon={Server} title="连接参数" body="支持 HTTP / Streamable HTTP / SSE / stdio；运行时会在 Agent 构建时加载。" /><label>Server 名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="例如：docs-langchain" /></label><label>传输方式<select value={form.transport} onChange={(e) => setForm({ ...form, transport: e.target.value })}><option value="http">Streamable HTTP</option><option value="sse">SSE</option><option value="stdio">stdio</option></select></label>{form.transport === 'stdio' ? <><label>Command<input value={form.command} onChange={(e) => setForm({ ...form, command: e.target.value })} placeholder="python" /></label><label>Args<input value={form.args.join(' ')} onChange={(e) => setForm({ ...form, args: e.target.value.split(' ').filter(Boolean) })} placeholder="server.py" /></label></> : <label>Server URL<input value={form.endpoint} onChange={(e) => setForm({ ...form, endpoint: e.target.value })} placeholder="https://example.com/mcp" /></label>}<label>超时时间（毫秒）<input type="number" value={form.timeout_ms} onChange={(e) => setForm({ ...form, timeout_ms: Number(e.target.value) })} min="1000" max="300000" /></label></div></div><aside className="editor-side"><div className="sticky-card"><div className="eyebrow">DISCOVERED TOOLS</div>{tools.length ? <div className="tool-list">{tools.map((tool: any) => <div className="tool-list-row" key={tool.name}><div><strong>{tool.name}</strong><span>{tool.description || '无描述'}</span></div><Check size={15} /></div>)}</div> : <EmptyState icon={WandSparkles} title="尚未发现工具" body="保存后点击发现工具，查看 schema 与健康状态。" />}</div></aside></div></section> }
+
+function SkillUpload({ onToast, onDone }: { onToast: (s: string) => void; onDone: () => void }) { const upload = async (event: React.ChangeEvent<HTMLInputElement>) => { const file = event.target.files?.[0]; event.target.value = ''; if (!file) return; const name = file.name.replace(/\.zip$/i, '').replace(/[^\w\u4e00-\u9fff -]/g, '').trim(); if (!name) { onToast('ZIP 文件名无法生成 Skill 名称'); return } const form = new FormData(); form.append('file', file); form.append('name', name); try { await api('/api/admin/skills/upload', { method: 'POST', headers: {}, body: form }); onToast('Skill ZIP 已上传并校验'); onDone() } catch (e) { onToast((e as Error).message) } }; return <><input id="skill-upload" hidden type="file" accept=".zip,application/zip" onChange={upload} /><button className="ghost-button" onClick={() => document.getElementById('skill-upload')?.click()}><Upload size={15} />上传 ZIP</button></> }
+
+function SkillsPanel({ onToast }: { onToast: (s: string) => void }) { const [items, setItems] = useState<Skill[]>([]); const [editing, setEditing] = useState<any | null>(null); const load = () => api<{ items: Skill[] }>('/api/admin/skills').then((data) => setItems(data.items)); useEffect(() => { load() }, []); if (editing) return <SkillEditor initial={editing.id ? editing : null} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); onToast('Skill 已保存') }} onToast={onToast} />; return <section className="resource-panel"><PanelHeading eyebrow="SKILL LIBRARY" title="Skill 能力包" body="用标准 SKILL.md 把领域知识、触发条件和工作步骤交给 Deep Agents。" action={<div className="top-actions"><SkillUpload onToast={onToast} onDone={load} /><button className="primary" onClick={() => setEditing({})}><Plus size={16} />创建 Skill</button></div>} /><div className="resource-grid">{items.map((skill) => <div className="resource-card" key={skill.id}><div className="resource-card-top"><div className="provider-logo skill-logo"><FileCode2 size={17} /></div><span className={`state-badge ${skill.validation_status === 'valid' ? 'published' : 'draft'}`}>{skill.validation_status === 'valid' ? '已校验' : '待校验'}</span></div><h3>{skill.name}</h3><p>{skill.description || '暂无简介'}</p><div className="card-meta"><span>v{skill.version}</span><span>{skill.path}</span></div><div className="card-actions"><button className="ghost-button" onClick={async () => { const detail = await api<any>(`/api/admin/skills/${skill.id}`); setEditing(detail) }}><ExternalLink size={14} />查看详情</button></div></div>)}</div></section> }
+function SkillEditor({ initial, onClose, onSaved, onToast }: { initial: any; onClose: () => void; onSaved: () => void; onToast: (s: string) => void }) { const [form, setForm] = useState<any>({ name: initial?.name || '', path: initial?.path || '', description: initial?.description || '', trigger: initial?.trigger || '', version: initial?.version || '1.0.0', content: initial?.content || '---\nname: my-skill\ndescription: Describe when this skill should be used.\n---\n\n# Skill\n\n## Overview\n\nDescribe the capability.\n\n## Instructions\n\n1. First step\n2. Second step\n' }); const save = async () => { try { await api('/api/admin/skills', { method: 'POST', body: JSON.stringify(form) }); onSaved() } catch (e) { onToast((e as Error).message) } }; return <section className="resource-panel editor-page"><div className="editor-head"><button className="back-button" onClick={onClose}>← 返回列表</button><div><div className="eyebrow">SKILL DOCUMENT</div><h2>{initial?.id ? 'Skill 详情' : '创建 Skill'}</h2></div><div className="editor-actions"><button className="primary" onClick={save}><Save size={15} />保存 Skill</button></div></div><div className="form-card skill-editor-card"><FormSection icon={FileCode2} title="Skill 内容" body="保存后会在项目 skills/ 下形成受保护的 SKILL.md，并参与 Agent 的渐进式加载。" /><div className="field-grid"><label>Skill 名称<input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="例如：python-testing" /></label><label>版本<input value={form.version} onChange={(e) => setForm({ ...form, version: e.target.value })} /></label></div><label>简介<input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label><label>触发条件<input value={form.trigger} onChange={(e) => setForm({ ...form, trigger: e.target.value })} placeholder="用户要求编写或修复 Python 测试时" /></label><label>SKILL.md Markdown<textarea className="skill-editor" value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} rows={24} spellCheck={false} /></label></div></section> }
+
+function PanelHeading({ eyebrow, title, body, action }: { eyebrow: string; title: string; body: string; action?: React.ReactNode }) { return <div className="panel-heading"><div><div className="eyebrow">{eyebrow}</div><h2>{title}</h2><p>{body}</p></div>{action}</div> }
+function FormSection({ icon: Icon, title, body }: { icon: any; title: string; body: string }) { return <div className="form-section"><div className="section-icon"><Icon size={17} /></div><div><h3>{title}</h3><p>{body}</p></div></div> }
+function ToggleCard({ checked, onClick, icon: Icon, title, body }: { checked: boolean; onClick: () => void; icon: any; title: string; body: string }) { return <button className={`toggle-card ${checked ? 'checked' : ''}`} onClick={onClick}><div className="toggle-card-icon"><Icon size={16} /></div><div><strong>{title}</strong><span>{body}</span></div>{checked ? <Check size={16} /> : <Plus size={16} />}</button> }

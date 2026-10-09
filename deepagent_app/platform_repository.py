@@ -1,0 +1,664 @@
+"""PostgreSQL repository for versioned Agent Platform resources."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+from uuid import UUID, uuid4
+
+from psycopg_pool import AsyncConnectionPool
+
+from .model_secrets import encrypt_secret, is_encrypted, mask_secret_ref
+from .platform_config import AgentConfig, AgentWriteRequest, public_agent
+
+
+def _json(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _decode(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return value
+    return value
+
+
+class PlatformRepository:
+    """Small explicit repository; SQL stays close to the product contract."""
+
+    def __init__(self, pool: AsyncConnectionPool, project_root: Path):
+        self.pool = pool
+        self.project_root = project_root.resolve()
+
+    async def setup(self) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                ALTER TABLE app_conversations ADD COLUMN IF NOT EXISTS agent_id UUID;
+                ALTER TABLE app_conversations ADD COLUMN IF NOT EXISTS agent_version INTEGER;
+                ALTER TABLE app_conversations ADD COLUMN IF NOT EXISTS runtime_key TEXT;
+                ALTER TABLE app_conversations ADD COLUMN IF NOT EXISTS last_error TEXT;
+
+                CREATE TABLE IF NOT EXISTS platform_models (
+                    id UUID PRIMARY KEY,
+                    provider TEXT NOT NULL,
+                    model_name TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    base_url TEXT,
+                    api_key_ref TEXT,
+                    config JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    enabled BOOLEAN NOT NULL DEFAULT true,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    UNIQUE(provider, model_name)
+                );
+                CREATE TABLE IF NOT EXISTS platform_mcp_servers (
+                    id UUID PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    transport TEXT NOT NULL,
+                    endpoint TEXT,
+                    command TEXT,
+                    args JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    timeout_ms INTEGER NOT NULL DEFAULT 30000,
+                    headers JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    tools JSONB NOT NULL DEFAULT '{}'::jsonb,
+                    enabled BOOLEAN NOT NULL DEFAULT true,
+                    health_status TEXT NOT NULL DEFAULT 'unknown',
+                    last_error TEXT,
+                    last_checked_at TIMESTAMPTZ,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS platform_skills (
+                    id UUID PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    path TEXT UNIQUE NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    trigger_text TEXT NOT NULL DEFAULT '',
+                    version TEXT NOT NULL DEFAULT '1.0.0',
+                    content_hash TEXT,
+                    validation_status TEXT NOT NULL DEFAULT 'unknown',
+                    enabled BOOLEAN NOT NULL DEFAULT true,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS platform_agents (
+                    id UUID PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    icon TEXT NOT NULL DEFAULT '✦',
+                    description TEXT NOT NULL DEFAULT '',
+                    model_id UUID NOT NULL REFERENCES platform_models(id),
+                    config JSONB NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    version INTEGER NOT NULL DEFAULT 1,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    published_at TIMESTAMPTZ
+                );
+                CREATE TABLE IF NOT EXISTS platform_agent_versions (
+                    agent_id UUID NOT NULL REFERENCES platform_agents(id) ON DELETE CASCADE,
+                    version INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    icon TEXT NOT NULL DEFAULT '✦',
+                    description TEXT NOT NULL DEFAULT '',
+                    model_id UUID NOT NULL REFERENCES platform_models(id),
+                    config JSONB NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'draft',
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    published_at TIMESTAMPTZ,
+                    PRIMARY KEY (agent_id, version)
+                );
+                CREATE INDEX IF NOT EXISTS platform_agents_status_idx
+                    ON platform_agents(status, updated_at DESC);
+                """
+            )
+            await self._seed(conn)
+            # Early prototype databases used a non-standard placeholder model
+            # name. Migrate only that seeded record and its agent references;
+            # never rewrite a user-created provider model.
+            await conn.execute(
+                """
+                UPDATE platform_agent_versions AS version
+                SET model_id = chat.id,
+                    config = jsonb_set(version.config, '{model_id}', to_jsonb(chat.id::text))
+                FROM platform_models AS chat, platform_models AS legacy
+                WHERE chat.provider = 'deepseek' AND chat.model_name = 'deepseek-chat'
+                  AND legacy.provider = 'deepseek' AND legacy.model_name = 'deepseek-flash'
+                  AND legacy.display_name = 'DeepSeek Flash'
+                  AND version.model_id = legacy.id
+                """
+            )
+            await conn.execute(
+                """
+                UPDATE platform_agents AS agent
+                SET model_id = chat.id,
+                    config = jsonb_set(agent.config, '{model_id}', to_jsonb(chat.id::text))
+                FROM platform_models AS chat, platform_models AS legacy
+                WHERE chat.provider = 'deepseek' AND chat.model_name = 'deepseek-chat'
+                  AND legacy.provider = 'deepseek' AND legacy.model_name = 'deepseek-flash'
+                  AND legacy.display_name = 'DeepSeek Flash'
+                  AND agent.model_id = legacy.id
+                """
+            )
+            await conn.execute(
+                """
+                DELETE FROM platform_models AS legacy
+                WHERE legacy.provider = 'deepseek'
+                  AND legacy.model_name = 'deepseek-flash'
+                  AND legacy.display_name = 'DeepSeek Flash'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM platform_agents WHERE model_id = legacy.id
+                  )
+                  AND NOT EXISTS (
+                      SELECT 1 FROM platform_agent_versions WHERE model_id = legacy.id
+                  )
+                """
+            )
+            # Backfill the immutable snapshot table for agents created before
+            # version history was introduced. This is idempotent and keeps old
+            # conversation bindings reconstructable after a process restart.
+            await conn.execute(
+                """
+                INSERT INTO platform_agent_versions
+                    (agent_id, version, name, icon, description, model_id, config, status, created_at, updated_at, published_at)
+                SELECT id, version, name, icon, description, model_id, config, status, created_at, updated_at, published_at
+                FROM platform_agents
+                ON CONFLICT (agent_id, version) DO NOTHING
+                """
+            )
+            await self._migrate_model_secrets(conn)
+            await conn.commit()
+
+    async def _migrate_model_secrets(self, conn) -> None:
+        """Encrypt keys saved by the prototype UI as plaintext references."""
+        result = await conn.execute(
+            "SELECT id, api_key_ref FROM platform_models "
+            "WHERE api_key_ref IS NOT NULL AND api_key_ref <> '' "
+            "AND api_key_ref NOT LIKE 'env:%' AND api_key_ref NOT LIKE 'enc:v1:%'"
+        )
+        for model_id, api_key_ref in await result.fetchall():
+            await conn.execute(
+                "UPDATE platform_models SET api_key_ref=%s, updated_at=now() WHERE id=%s",
+                (encrypt_secret(api_key_ref, self.project_root), model_id),
+            )
+
+    async def _seed(self, conn) -> None:
+        await conn.execute(
+            """
+            INSERT INTO platform_models (id, provider, model_name, display_name, api_key_ref, config)
+            VALUES (%s, 'deepseek', %s, 'DeepSeek Flash', 'env:DEEPSEEK_API_KEY', %s)
+            ON CONFLICT (provider, model_name) DO NOTHING
+            """,
+            (uuid4(), "deepseek-chat", _json({"temperature": 0, "timeout": 120})),
+        )
+        await conn.execute(
+            """
+            UPDATE platform_models
+            SET display_name = 'DeepSeek Chat'
+            WHERE provider = 'deepseek' AND model_name = 'deepseek-chat'
+              AND display_name = 'DeepSeek Flash'
+            """
+        )
+        await conn.execute(
+            """
+            UPDATE platform_models
+            SET model_name = 'deepseek-chat', display_name = 'DeepSeek Chat'
+            WHERE provider = 'deepseek' AND model_name = 'deepseek-flash'
+              AND NOT EXISTS (
+                  SELECT 1 FROM platform_models
+                  WHERE provider = 'deepseek' AND model_name = 'deepseek-chat'
+              )
+            """
+        )
+        for name, endpoint in (
+            ("docs-langchain", "https://docs.langchain.com/mcp"),
+            ("reference-langchain", "https://reference.langchain.com/mcp"),
+        ):
+            await conn.execute(
+                """
+                INSERT INTO platform_mcp_servers (id, name, transport, endpoint)
+                VALUES (%s, %s, 'http', %s)
+                ON CONFLICT (name) DO NOTHING
+                """,
+                (uuid4(), name, endpoint),
+            )
+        skills_root = self.project_root / "skills"
+        if skills_root.is_dir():
+            for skill_file in sorted(skills_root.glob("*/SKILL.md")):
+                content = skill_file.read_text(encoding="utf-8", errors="replace")
+                digest = hashlib.sha256(content.encode()).hexdigest()
+                description = ""
+                for line in content.splitlines():
+                    if line.lower().startswith("description:"):
+                        description = line.split(":", 1)[1].strip().strip('"')
+                        break
+                await conn.execute(
+                    """
+                    INSERT INTO platform_skills
+                        (id, name, path, description, content_hash, validation_status)
+                    VALUES (%s, %s, %s, %s, %s, 'valid')
+                    ON CONFLICT (name) DO UPDATE SET
+                        path = EXCLUDED.path,
+                        description = EXCLUDED.description,
+                        content_hash = EXCLUDED.content_hash,
+                        validation_status = 'valid',
+                        updated_at = now()
+                    """,
+                    (
+                        uuid4(),
+                        skill_file.parent.name,
+                        str(skill_file.parent.relative_to(self.project_root)),
+                        description,
+                        digest,
+                    ),
+                )
+        model = await conn.execute(
+            "SELECT id FROM platform_models WHERE provider = 'deepseek' ORDER BY created_at LIMIT 1"
+        )
+        model_row = await model.fetchone()
+        mcp_rows = await conn.execute(
+            "SELECT id FROM platform_mcp_servers WHERE name IN ('docs-langchain', 'reference-langchain')"
+        )
+        mcp_ids = [str(row[0]) for row in await mcp_rows.fetchall()]
+        skill_rows = await conn.execute(
+            """
+            SELECT id, name FROM platform_skills
+            WHERE name IN ('code-review', 'visualization')
+            """
+        )
+        skill_by_name = {row[1]: str(row[0]) for row in await skill_rows.fetchall()}
+        default_skill_ids = [
+            skill_by_name[name]
+            for name in ("code-review", "visualization")
+            if name in skill_by_name
+        ]
+        if model_row:
+            agent_id = uuid4()
+            config = AgentConfig(
+                id=str(agent_id),
+                name="开发协作助手",
+                icon="✦",
+                description="熟悉 LangChain、LangGraph 与 Deep Agents 的工程协作助手。",
+                model_id=str(model_row[0]),
+                system_prompt=(
+                    "你是一个严谨的工程协作 Deep Agent。回答 LangChain、LangGraph、Deep Agents "
+                    "问题时优先使用官方 MCP 文档工具；涉及代码修改时先理解项目结构，再给出可验证的实现。"
+                ),
+                mcp_ids=mcp_ids,
+                skill_ids=default_skill_ids,
+                tool_policies={
+                    "move_file": {"mode": "approval"},
+                    "delete": {"mode": "approval"},
+                    "write_file": {"mode": "approval"},
+                    "edit_file": {"mode": "approval"},
+                },
+            )
+            await conn.execute(
+                """
+                INSERT INTO platform_agents
+                    (id, name, icon, description, model_id, config, status, version, published_at)
+                SELECT %s, %s, %s, %s, %s, %s, 'published', 1, now()
+                WHERE NOT EXISTS (SELECT 1 FROM platform_agents)
+                """,
+                (
+                    agent_id,
+                    config.name,
+                    config.icon,
+                    config.description,
+                    UUID(config.model_id),
+                    _json(config.model_dump(mode="json")),
+                ),
+            )
+        await self._ensure_default_agent_skills(conn, default_skill_ids)
+
+    async def _ensure_default_agent_skills(self, conn, default_skill_ids: list[str]) -> None:
+        """Append newly added built-in skills to the seeded assistant."""
+        if not default_skill_ids:
+            return
+        result = await conn.execute(
+            """
+            SELECT id, version, name, icon, description, model_id, config, status
+            FROM platform_agents
+            WHERE name = '开发协作助手'
+            """
+        )
+        for row in await result.fetchall():
+            config = _decode(row[6]) or {}
+            if not isinstance(config, dict):
+                continue
+            current_ids = [str(item) for item in config.get("skill_ids", []) if item]
+            merged_ids = current_ids[:]
+            for skill_id in default_skill_ids:
+                if skill_id not in merged_ids:
+                    merged_ids.append(skill_id)
+            if merged_ids == current_ids:
+                continue
+            config["skill_ids"] = merged_ids
+            next_version = int(row[1]) + 1
+            await conn.execute(
+                """
+                UPDATE platform_agents
+                SET config=%s, version=%s, updated_at=now()
+                WHERE id=%s
+                """,
+                (_json(config), next_version, row[0]),
+            )
+            await conn.execute(
+                """
+                INSERT INTO platform_agent_versions
+                    (agent_id, version, name, icon, description, model_id, config, status, published_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s, CASE WHEN %s = 'published' THEN now() ELSE NULL END)
+                ON CONFLICT (agent_id, version) DO NOTHING
+                """,
+                (row[0], next_version, row[2], row[3], row[4], row[5], _json(config), row[7], row[7]),
+            )
+
+    @staticmethod
+    def _model_row(row, *, include_secret: bool = False) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "provider": row[1],
+            "model_name": row[2],
+            "display_name": row[3],
+            "base_url": row[4],
+            "api_key_ref": row[5] if include_secret else mask_secret_ref(row[5]),
+            "has_api_key": bool(row[5]),
+            "config": _decode(row[6]) or {},
+            "enabled": row[7],
+            "updated_at": row[8],
+        }
+
+    @staticmethod
+    def _mcp_row(row) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "name": row[1],
+            "transport": row[2],
+            "endpoint": row[3],
+            "command": row[4],
+            "args": _decode(row[5]) or [],
+            "timeout_ms": row[6],
+            "headers": _decode(row[7]) or {},
+            "tools": _decode(row[8]) or {},
+            "enabled": row[9],
+            "health_status": row[10],
+            "last_error": row[11],
+            "last_checked_at": row[12],
+        }
+
+    @staticmethod
+    def _skill_row(row) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "name": row[1],
+            "path": row[2],
+            "description": row[3],
+            "trigger": row[4],
+            "version": row[5],
+            "content_hash": row[6],
+            "validation_status": row[7],
+            "enabled": row[8],
+            "updated_at": row[9],
+        }
+
+    @staticmethod
+    def _agent_row(row) -> dict[str, Any]:
+        return {
+            "id": str(row[0]),
+            "name": row[1],
+            "icon": row[2],
+            "description": row[3],
+            "model_id": str(row[4]),
+            "config": _decode(row[5]) or {},
+            "status": row[6],
+            "version": row[7],
+            "created_at": row[8],
+            "updated_at": row[9],
+            "published_at": row[10],
+        }
+
+    async def list_agents(self, *, public: bool = False) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            rows = await conn.execute(
+                """
+                SELECT id, name, icon, description, model_id, config, status, version,
+                       created_at, updated_at, published_at
+                FROM platform_agents
+                WHERE (%s = false OR status = 'published')
+                ORDER BY updated_at DESC
+                """,
+                (public,),
+            )
+            items = [self._agent_row(row) for row in await rows.fetchall()]
+        return [public_agent(item) for item in items] if public else items
+
+    async def get_agent(self, agent_id: str, version: int | None = None, *, published_only: bool = False) -> dict[str, Any] | None:
+        if version is not None:
+            query = """
+                SELECT agent_id, name, icon, description, model_id, config, status,
+                       version, created_at, updated_at, published_at
+                FROM platform_agent_versions
+                WHERE agent_id = %s AND version = %s
+            """
+            params: list[Any] = [agent_id, version]
+        else:
+            query = """
+                SELECT id, name, icon, description, model_id, config, status, version,
+                       created_at, updated_at, published_at
+                FROM platform_agents WHERE id = %s
+            """
+            params = [agent_id]
+            if published_only:
+                query += " AND status = 'published'"
+        async with self.pool.connection() as conn:
+            row = await conn.execute(query, params)
+            value = await row.fetchone()
+        return self._agent_row(value) if value else None
+
+    async def save_agent(self, request: AgentWriteRequest, agent_id: str | None = None) -> dict[str, Any]:
+        config = request.to_config(agent_id)
+        new_id = UUID(agent_id) if agent_id else uuid4()
+        async with self.pool.connection() as conn:
+            if agent_id:
+                current_result = await conn.execute(
+                    "SELECT version FROM platform_agents WHERE id = %s FOR UPDATE",
+                    (new_id,),
+                )
+                current = await current_result.fetchone()
+                if not current:
+                    raise KeyError("智能体不存在")
+                if request.expected_version is not None and current[0] != request.expected_version:
+                    raise ValueError(f"配置版本冲突，当前版本为 {current[0]}")
+                next_version = current[0] + 1
+                await conn.execute(
+                    """
+                    UPDATE platform_agents SET name=%s, icon=%s, description=%s, model_id=%s,
+                        config=%s, status='draft', version=version+1, updated_at=now(), published_at=NULL
+                    WHERE id=%s
+                    """,
+                    (config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json")), new_id),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO platform_agent_versions
+                        (agent_id, version, name, icon, description, model_id, config, status)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,'draft')
+                    """,
+                    (new_id, next_version, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json"))),
+                )
+            else:
+                next_version = 1
+                await conn.execute(
+                    """
+                    INSERT INTO platform_agents
+                        (id, name, icon, description, model_id, config, status, version)
+                    VALUES (%s,%s,%s,%s,%s,%s,'draft',1)
+                    """,
+                    (new_id, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json"))),
+                )
+                await conn.execute(
+                    """
+                    INSERT INTO platform_agent_versions
+                        (agent_id, version, name, icon, description, model_id, config, status)
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,'draft')
+                    """,
+                    (new_id, next_version, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json"))),
+                )
+            await conn.commit()
+        result = await self.get_agent(str(new_id))
+        assert result
+        return result
+
+    async def publish_agent(self, agent_id: str, expected_version: int | None = None) -> dict[str, Any]:
+        async with self.pool.connection() as conn:
+            current = await conn.execute("SELECT version, name, icon, description, model_id, config FROM platform_agents WHERE id=%s FOR UPDATE", (agent_id,))
+            row = await current.fetchone()
+            if not row:
+                raise KeyError("智能体不存在")
+            if expected_version is not None and row[0] != expected_version:
+                raise ValueError(f"配置版本冲突，当前版本为 {row[0]}")
+            next_version = row[0] + 1
+            await conn.execute(
+                "UPDATE platform_agents SET status='published', version=version+1, updated_at=now(), published_at=now() WHERE id=%s",
+                (agent_id,),
+            )
+            await conn.execute(
+                """
+                INSERT INTO platform_agent_versions
+                    (agent_id, version, name, icon, description, model_id, config, status, published_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,'published',now())
+                """,
+                (agent_id, next_version, row[1], row[2], row[3], row[4], row[5]),
+            )
+            await conn.commit()
+        result = await self.get_agent(agent_id)
+        assert result
+        return result
+
+    async def set_agent_status(self, agent_id: str, status: str) -> dict[str, Any]:
+        if status not in {"published", "disabled", "archived", "draft"}:
+            raise ValueError("不支持的智能体状态")
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE platform_agents SET status=%s, updated_at=now() WHERE id=%s", (status, agent_id))
+            await conn.commit()
+        result = await self.get_agent(agent_id)
+        if not result:
+            raise KeyError("智能体不存在")
+        return result
+
+    async def list_models(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id, provider, model_name, display_name, base_url, api_key_ref, config, enabled, updated_at FROM platform_models ORDER BY updated_at DESC")
+            return [self._model_row(row, include_secret=False) for row in await result.fetchall()]
+
+    async def get_model(self, model_id: str) -> dict[str, Any] | None:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id, provider, model_name, display_name, base_url, api_key_ref, config, enabled, updated_at FROM platform_models WHERE id=%s", (model_id,))
+            row = await result.fetchone()
+        return self._model_row(row, include_secret=True) if row else None
+
+    async def save_model(self, payload: dict[str, Any], model_id: str | None = None) -> dict[str, Any]:
+        target = UUID(model_id) if model_id else uuid4()
+        async with self.pool.connection() as conn:
+            existing_ref = None
+            if model_id:
+                existing = await conn.execute(
+                    "SELECT api_key_ref FROM platform_models WHERE id=%s",
+                    (target,),
+                )
+                existing_row = await existing.fetchone()
+                existing_ref = existing_row[0] if existing_row else None
+
+            entered_key = str(payload.get("api_key") or "").strip()
+            legacy_ref = str(payload.get("api_key_ref") or "").strip()
+            if entered_key:
+                stored_ref = encrypt_secret(entered_key, self.project_root)
+            elif legacy_ref:
+                stored_ref = legacy_ref if legacy_ref.startswith("env:") else encrypt_secret(legacy_ref, self.project_root)
+            elif existing_ref:
+                stored_ref = existing_ref
+            else:
+                stored_ref = None
+            await conn.execute(
+                """
+                INSERT INTO platform_models (id, provider, model_name, display_name, base_url, api_key_ref, config, enabled)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (id) DO UPDATE SET provider=EXCLUDED.provider, model_name=EXCLUDED.model_name,
+                    display_name=EXCLUDED.display_name, base_url=EXCLUDED.base_url, api_key_ref=EXCLUDED.api_key_ref,
+                    config=EXCLUDED.config, enabled=EXCLUDED.enabled, updated_at=now()
+                """,
+                (target, payload["provider"], payload["model_name"], payload["display_name"], payload.get("base_url"), stored_ref, _json(payload.get("config", {})), payload.get("enabled", True)),
+            )
+            await conn.commit()
+        result = await self.get_model(str(target))
+        assert result
+        return {**result, "api_key_ref": mask_secret_ref(result.get("api_key_ref"))}
+
+    async def list_mcps(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id, name, transport, endpoint, command, args, timeout_ms, headers, tools, enabled, health_status, last_error, last_checked_at FROM platform_mcp_servers ORDER BY updated_at DESC")
+            return [self._mcp_row(row) for row in await result.fetchall()]
+
+    async def get_mcp(self, mcp_id: str) -> dict[str, Any] | None:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id, name, transport, endpoint, command, args, timeout_ms, headers, tools, enabled, health_status, last_error, last_checked_at FROM platform_mcp_servers WHERE id=%s", (mcp_id,))
+            row = await result.fetchone()
+        return self._mcp_row(row) if row else None
+
+    async def save_mcp(self, payload: dict[str, Any], mcp_id: str | None = None) -> dict[str, Any]:
+        target = UUID(mcp_id) if mcp_id else uuid4()
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO platform_mcp_servers (id, name, transport, endpoint, command, args, timeout_ms, headers, enabled)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, transport=EXCLUDED.transport,
+                    endpoint=EXCLUDED.endpoint, command=EXCLUDED.command, args=EXCLUDED.args,
+                    timeout_ms=EXCLUDED.timeout_ms, headers=EXCLUDED.headers, enabled=EXCLUDED.enabled, updated_at=now()
+                """,
+                (target, payload["name"], payload.get("transport", "http"), payload.get("endpoint"), payload.get("command"), _json(payload.get("args", [])), payload.get("timeout_ms", 30_000), _json(payload.get("headers", {})), payload.get("enabled", True)),
+            )
+            await conn.commit()
+        result = await self.get_mcp(str(target))
+        assert result
+        return result
+
+    async def update_mcp_health(self, mcp_id: str, status: str, error: str | None, tools: dict[str, Any] | None = None) -> None:
+        async with self.pool.connection() as conn:
+            await conn.execute("UPDATE platform_mcp_servers SET health_status=%s, last_error=%s, tools=COALESCE(%s, tools), last_checked_at=now(), updated_at=now() WHERE id=%s", (status, error, _json(tools) if tools is not None else None, mcp_id))
+            await conn.commit()
+
+    async def list_skills(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id, name, path, description, trigger_text, version, content_hash, validation_status, enabled, updated_at FROM platform_skills ORDER BY updated_at DESC")
+            return [self._skill_row(row) for row in await result.fetchall()]
+
+    async def get_skill(self, skill_id: str) -> dict[str, Any] | None:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id, name, path, description, trigger_text, version, content_hash, validation_status, enabled, updated_at FROM platform_skills WHERE id=%s", (skill_id,))
+            row = await result.fetchone()
+        return self._skill_row(row) if row else None
+
+    async def save_skill(self, payload: dict[str, Any], skill_id: str | None = None) -> dict[str, Any]:
+        target = UUID(skill_id) if skill_id else uuid4()
+        async with self.pool.connection() as conn:
+            await conn.execute(
+                """
+                INSERT INTO platform_skills (id, name, path, description, trigger_text, version, content_hash, validation_status, enabled)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, path=EXCLUDED.path,
+                    description=EXCLUDED.description, trigger_text=EXCLUDED.trigger_text,
+                    version=EXCLUDED.version, content_hash=EXCLUDED.content_hash,
+                    validation_status=EXCLUDED.validation_status, enabled=EXCLUDED.enabled, updated_at=now()
+                """,
+                (target, payload["name"], payload["path"], payload.get("description", ""), payload.get("trigger", ""), payload.get("version", "1.0.0"), payload.get("content_hash"), payload.get("validation_status", "unknown"), payload.get("enabled", True)),
+            )
+            await conn.commit()
+        result = await self.get_skill(str(target))
+        assert result
+        return result

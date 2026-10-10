@@ -170,6 +170,21 @@
 .admin-light .delete-confirm-copy strong { color: #34415a; }
 .admin-light .model-delete-modal label { color: #63718a; }
 .admin-light .model-delete-modal input { color: #34415a; background: #fff; border-color: #dce3ef; }
+.admin-light .version-history-card { padding: 20px; margin-top: 16px; color: #34415a; background: #fff; border: 1px solid #e0e6ef; border-radius: 14px; box-shadow: 0 10px 28px rgb(31 43 64 / 5%); }
+.admin-light .version-history-card h3 { margin: 5px 0 8px; color: #26344c; font-size: 15px; }
+.admin-light .version-history-card > p { margin: 0 0 14px; color: #7c8aa1; font-size: 11px; line-height: 1.6; }
+.admin-light .version-history-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 12px 0; border-top: 1px solid #edf0f5; }
+.admin-light .version-history-row > div { display: grid; gap: 4px; min-width: 0; }
+.admin-light .version-history-row strong { color: #34415a; font-size: 12px; }
+.admin-light .version-history-row span { color: #8290a6; font-size: 10px; }
+.admin-light .version-history-row em { padding: 4px 7px; color: #24886f; background: #eaf7f2; border-radius: 6px; font-size: 10px; font-style: normal; }
+.admin-light .version-clean-modal { width: min(540px, 100%); }
+.admin-light .version-clean-modal .delete-warning { padding: 14px; color: #78613b; background: #fffaf1; border-color: #f2dfba; font-size: 12px; }
+.admin-light .version-clean-modal .delete-warning svg { color: #c28a32; }
+.admin-light .version-clean-modal .delete-confirm-copy { margin: 17px 0; color: #63718a; line-height: 1.7; }
+.admin-light .version-clean-modal label { display: grid; gap: 7px; color: #63718a; font-size: 11px; font-weight: 700; }
+.admin-light .version-clean-modal input { min-height: 42px; padding: 0 12px; border: 1px solid #dce3ef; border-radius: 9px; }
+.admin-light .version-clean-modal .modal-footer { margin-top: 18px; }
 .admin-light .summary-config-grid { align-items: start; }
 .admin-light .form-card .summary-config-grid + label { margin-top: 12px; }
 

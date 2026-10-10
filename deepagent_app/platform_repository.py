@@ -540,6 +540,91 @@ class PlatformRepository:
         assert result
         return result
 
+    async def list_agent_versions(self, agent_id: str) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            current_result = await conn.execute(
+                "SELECT version FROM platform_agents WHERE id=%s",
+                (agent_id,),
+            )
+            current = await current_result.fetchone()
+            if not current:
+                raise KeyError("智能体不存在")
+            rows = await conn.execute(
+                """
+                SELECT versions.version, versions.name, versions.status,
+                       versions.created_at, versions.published_at,
+                       COUNT(conversations.thread_id)::INTEGER AS conversation_count
+                FROM platform_agent_versions AS versions
+                LEFT JOIN app_conversations AS conversations
+                  ON conversations.agent_id=versions.agent_id
+                 AND conversations.agent_version=versions.version
+                WHERE versions.agent_id=%s
+                GROUP BY versions.agent_id, versions.version
+                ORDER BY versions.version DESC
+                """,
+                (agent_id,),
+            )
+            return [
+                {
+                    "version": row[0],
+                    "name": row[1],
+                    "status": row[2],
+                    "created_at": row[3],
+                    "published_at": row[4],
+                    "conversation_count": row[5],
+                    "current": row[0] == current[0],
+                }
+                for row in await rows.fetchall()
+            ]
+
+    async def clean_agent_version(self, agent_id: str, version: int) -> dict[str, Any]:
+        """Move chats pinned to a historical config to the current config, then remove it."""
+        async with self.pool.connection() as conn:
+            current_result = await conn.execute(
+                "SELECT version FROM platform_agents WHERE id=%s FOR UPDATE",
+                (agent_id,),
+            )
+            current = await current_result.fetchone()
+            if not current:
+                raise KeyError("智能体不存在")
+            current_version = current[0]
+            if version == current_version:
+                raise ValueError("不能清理智能体当前版本")
+
+            target_result = await conn.execute(
+                "SELECT version FROM platform_agent_versions WHERE agent_id=%s AND version=%s FOR UPDATE",
+                (agent_id, version),
+            )
+            if not await target_result.fetchone():
+                raise KeyError("智能体版本不存在")
+
+            count_result = await conn.execute(
+                "SELECT COUNT(*) FROM app_conversations WHERE agent_id=%s AND agent_version=%s",
+                (agent_id, version),
+            )
+            count_row = await count_result.fetchone()
+            migrated_count = int(count_row[0] if count_row else 0)
+            if migrated_count:
+                await conn.execute(
+                    """
+                    UPDATE app_conversations
+                    SET agent_version=%s, runtime_key=%s
+                    WHERE agent_id=%s AND agent_version=%s
+                    """,
+                    (current_version, f"{agent_id}:v{current_version}", agent_id, version),
+                )
+            await conn.execute(
+                "DELETE FROM platform_agent_versions WHERE agent_id=%s AND version=%s",
+                (agent_id, version),
+            )
+            await conn.commit()
+        return {
+            "agent_id": agent_id,
+            "deleted_version": version,
+            "target_version": current_version,
+            "migrated_conversations": migrated_count,
+        }
+
     async def set_agent_status(self, agent_id: str, status: str) -> dict[str, Any]:
         if status not in {"published", "disabled", "archived", "draft"}:
             raise ValueError("不支持的智能体状态")

@@ -337,6 +337,26 @@ async def admin_agent(agent_id: str, admin=Depends(_current_admin)):
     return record
 
 
+@app.get("/api/admin/agents/{agent_id}/versions")
+async def admin_agent_versions(agent_id: str, admin=Depends(_current_admin)):
+    try:
+        return {"items": await app.state.runtime.repository.list_agent_versions(agent_id)}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/admin/agents/{agent_id}/versions/{version}")
+async def clean_admin_agent_version(agent_id: str, version: int, admin=Depends(_current_admin)):
+    try:
+        result = await app.state.runtime.repository.clean_agent_version(agent_id, version)
+        app.state.runtime.agents.invalidate(agent_id)
+        return result
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @app.post("/api/admin/agents")
 async def create_admin_agent(request: AgentWriteRequest, admin=Depends(_current_admin)):
     try:

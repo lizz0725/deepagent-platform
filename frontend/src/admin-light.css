@@ -68,6 +68,33 @@
 }
 .admin-light input::placeholder, .admin-light textarea::placeholder { color: #a4aec0; }
 .admin-light input:focus, .admin-light textarea:focus, .admin-light select:focus { border-color: #8990eb; box-shadow: 0 0 0 3px #747be51a; }
+.admin-light .search-box {
+  min-height: 44px;
+  gap: 10px;
+  padding: 0 14px;
+  color: #7b879b;
+  background: #fff;
+  border-color: #dce3ef;
+  border-radius: 10px;
+  box-shadow: 0 1px 2px rgb(38 51 75 / 3%);
+}
+.admin-light .search-box:focus-within {
+  border-color: #8990eb;
+  box-shadow: 0 0 0 3px #747be51a;
+}
+.admin-light .search-box input,
+.admin-light .search-box input:focus {
+  width: auto;
+  min-width: 0;
+  flex: 1;
+  padding: 10px 0;
+  color: #2d3a52;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.admin-light .search-box input::placeholder { color: #a4aec0; }
 .admin-light label { color: #64738d; }
 .admin-light label small { color: #8996aa; }
 .admin-light .primary { background: linear-gradient(135deg, #7778ea, #5b62d4); box-shadow: 0 8px 22px #6268df24; }

@@ -267,4 +267,28 @@
 .chart-controls input { flex: 1; min-width: 0; }
 .chart-source { font-size: 12px; color: #64748b; overflow-wrap: anywhere; }
 .chart-table-scroll { overflow-x: auto; max-height: 320px; }
+.history-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  width: 100%;
+  margin-top: 7px;
+  padding: 9px 10px;
+  color: #73819a;
+  background: transparent;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 600;
+  transition: color .18s ease, background .18s ease, border-color .18s ease;
+}
+.history-toggle svg { transition: transform .18s ease; }
+.history-toggle.expanded svg { transform: rotate(180deg); }
+.chat-shell.premium-light .history-toggle:hover {
+  color: #5263cf;
+  background: #f0f2ff;
+  border-color: #e0e5ff;
+}
+.history-toggle:focus-visible { outline: 2px solid #7b83e8; outline-offset: 2px; }
 @media (max-width: 600px) { .visualization { padding: 8px; } .chart-canvas { height: 300px; } }

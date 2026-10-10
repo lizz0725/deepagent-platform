@@ -533,7 +533,7 @@ class PlatformRepository:
                     (agent_id, version, name, icon, description, model_id, config, status, published_at)
                 VALUES (%s,%s,%s,%s,%s,%s,%s,'published',now())
                 """,
-                (agent_id, next_version, row[1], row[2], row[3], row[4], row[5]),
+                (agent_id, next_version, row[1], row[2], row[3], row[4], _json(row[5])),
             )
             await conn.commit()
         result = await self.get_agent(agent_id)

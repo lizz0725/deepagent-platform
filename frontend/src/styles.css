@@ -88,7 +88,9 @@
 .chat-shell.premium-light .welcome-card { color: #26344d; background: linear-gradient(135deg, #ffffff, #f1f4fb); border-color: #e0e6f0; box-shadow: 0 18px 50px rgba(35, 48, 78, .08); }
 .chat-shell.premium-light .welcome-card p, .chat-shell.premium-light .eyebrow { color: #718096; }
 .chat-shell.premium-light .message-text { color: #344054; }
-.chat-shell.premium-light .message.user .message-text { color: #fff; background: linear-gradient(135deg, #5967d8, #6d79df); box-shadow: 0 10px 24px rgba(89, 103, 216, .18); }
+.chat-shell.premium-light .message.user { flex-direction: row-reverse; }
+.chat-shell.premium-light .message.user .message-body { text-align: right; }
+.chat-shell.premium-light .message.user .message-text { display: inline-block; max-width: min(100%, 720px); padding: 9px 13px; border-radius: 16px 4px 16px 16px; color: #fff; text-align: left; background: linear-gradient(135deg, #5967d8, #6d79df); box-shadow: 0 10px 24px rgba(89, 103, 216, .18); }
 .chat-shell.premium-light .message-avatar { color: #fff; background: linear-gradient(145deg, #7b87e8, #54abc9); }
 .chat-shell.premium-light .message.user .message-avatar { color: #526174; background: #dce3ef; }
 .chat-shell.premium-light .reasoning { color: #596579; background: #f0f3f8; border-color: #dfe5ee; }
@@ -153,6 +155,12 @@
 .chat-shell.premium-light .markdown-content blockquote { color: #667085; background: #f0f3f8; border-left-color: #5967d8; }
 .chat-shell.premium-light .markdown-content hr { border-top-color: #e2e7ef; }
 .chat-shell.premium-light .markdown-content code { color: #526174; background: #eef2f7; }
+.chat-shell.premium-light .markdown-content table { width: 100%; border-collapse: collapse; margin: 14px 0; color: #526174; }
+.chat-shell.premium-light .markdown-content th { color: #344054; background: #f3f5fa; font-weight: 650; }
+.chat-shell.premium-light .markdown-content th, .chat-shell.premium-light .markdown-content td { padding: 9px 11px; border: 1px solid #dce3ed; text-align: left; }
+.chat-shell.premium-light .reasoning .markdown-content, .chat-shell.premium-light .reasoning .markdown-content p, .chat-shell.premium-light .reasoning .markdown-content li { color: #526174; }
+.chat-shell.premium-light .reasoning .markdown-content th { color: #344054; background: #e9edf5; }
+.chat-shell.premium-light .reasoning .markdown-content td { color: #526174; background: #f8f9fc; }
 .chat-shell.premium-light .markdown-content pre { color: #344054; background: #f7f9fc; border-color: #e2e7ef; }
 .chat-shell.premium-light .markdown-content a { color: #5267d6; text-decoration-color: #5267d666; }
 .chat-shell.premium-light .typing i { background: #5967d8; }

@@ -562,6 +562,41 @@ class PlatformRepository:
             row = await result.fetchone()
         return self._model_row(row, include_secret=True) if row else None
 
+    async def delete_model(self, model_id: str) -> None:
+        """Delete an unused model without breaking live or historical agent configs."""
+        target = UUID(model_id)
+        async with self.pool.connection() as conn:
+            model = await conn.execute(
+                "SELECT id FROM platform_models WHERE id=%s FOR UPDATE",
+                (target,),
+            )
+            if not await model.fetchone():
+                raise KeyError("模型不存在")
+
+            current = await conn.execute(
+                "SELECT name FROM platform_agents WHERE model_id=%s ORDER BY name",
+                (target,),
+            )
+            current_agents = [row[0] for row in await current.fetchall()]
+            versions = await conn.execute(
+                "SELECT name, version FROM platform_agent_versions WHERE model_id=%s ORDER BY name, version",
+                (target,),
+            )
+            version_refs = await versions.fetchall()
+            if current_agents or version_refs:
+                refs = []
+                if current_agents:
+                    refs.append(f"当前智能体：{', '.join(current_agents)}")
+                if version_refs:
+                    refs.append(
+                        "历史版本："
+                        + ", ".join(f"{name} v{version}" for name, version in version_refs)
+                    )
+                raise ValueError("该模型仍被引用，不能删除（" + "；".join(refs) + "）。请先解除智能体配置引用。")
+
+            await conn.execute("DELETE FROM platform_models WHERE id=%s", (target,))
+            await conn.commit()
+
     async def save_model(self, payload: dict[str, Any], model_id: str | None = None) -> dict[str, Any]:
         target = UUID(model_id) if model_id else uuid4()
         async with self.pool.connection() as conn:

@@ -386,6 +386,17 @@ async def update_admin_model(model_id: str, request: ModelConfigRequest, admin=D
     return await app.state.runtime.repository.save_model(request.model_dump(), model_id)
 
 
+@app.delete("/api/admin/models/{model_id}")
+async def delete_admin_model(model_id: str, admin=Depends(_current_admin)):
+    try:
+        await app.state.runtime.repository.delete_model(model_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return {"ok": True}
+
+
 @app.post("/api/admin/models/load")
 async def load_models(request: ModelConfigRequest, admin=Depends(_current_admin)):
     try:

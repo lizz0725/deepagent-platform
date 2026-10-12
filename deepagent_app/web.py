@@ -718,11 +718,11 @@ def _conversation_history_messages(raw_messages: list[Any]) -> list[dict[str, An
         message_type = getattr(message, "type", None)
         if message_type == "human":
             _reasoning, text = _message_parts_from_message(message)
-            messages.append({"role": "user", "content": text, "reasoning": ""})
+            messages.append({"role": "user", "content": text, "reasoning": "", "created_at": (getattr(message, "additional_kwargs", {}) or {}).get("created_at")})
             continue
         if message_type == "ai":
             reasoning, text = _message_parts_from_message(message)
-            item: dict[str, Any] = {"role": "agent", "content": text, "reasoning": reasoning}
+            item: dict[str, Any] = {"role": "agent", "content": text, "reasoning": reasoning, "created_at": (getattr(message, "additional_kwargs", {}) or {}).get("created_at")}
             tool_calls = _history_tool_calls_from_message(message)
             if tool_calls:
                 item["toolCalls"] = tool_calls

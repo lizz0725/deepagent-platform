@@ -14,7 +14,8 @@
     "test:history-layout:browser": "node tests/run-markdown-streaming-browser.mjs ./history-layout.browser.cjs",
     "test:ui:browser": "node tests/run-markdown-streaming-browser.mjs ./ui-migration.browser.cjs",
     "test:interrupt:browser": "node tests/run-markdown-streaming-browser.mjs ./chat-interrupt.browser.cjs",
-    "test:nav:browser": "node tests/run-markdown-streaming-browser.mjs ./admin-nav-alignment.browser.cjs"
+    "test:nav:browser": "node tests/run-markdown-streaming-browser.mjs ./admin-nav-alignment.browser.cjs",
+    "test:chat-navigation:browser": "node tests/run-markdown-streaming-browser.mjs ./chat-navigation.browser.cjs"
   },
   "dependencies": {
     "@ag-ui/client": "^1.0.0",

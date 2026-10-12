@@ -329,3 +329,29 @@
 .question-option > .ant-radio,
 .question-option > .ant-checkbox { margin-top: 3px; flex-shrink: 0; }
 .chat-shell.premium-light .question-card .question-option-label strong { font-weight: 500; font-size: 13px; line-height: 1.6; }
+
+/* Leave room for a quiet turn locator beside the scroll viewport. */
+.chat-shell .chat-canvas { position: relative; padding-right: 40px; }
+.chat-shell .message-stack { max-width: 1440px; padding: 24px clamp(16px, 2vw, 32px); }
+.chat-shell .message.agent .message-body { flex: 1; max-width: none; }
+.chat-shell .composer { max-width: 1376px; width: calc(100% - 104px); }
+.message-meta { display: flex; align-items: center; gap: 8px; margin-top: 6px; min-height: 24px; font-size: 11px; color: #8190a6; }
+.message.user .message-meta { justify-content: flex-end; }
+.message-actions { opacity: 0; pointer-events: none; transition: opacity .15s; }
+.message:hover .message-actions, .message:focus-within .message-actions { opacity: 1; pointer-events: auto; }
+.chat-turn-rail { position: absolute; right: 6px; top: 24px; bottom: 24px; width: 28px; display: flex; flex-direction: column; justify-content: safe center; align-items: center; overflow-y: auto; scrollbar-width: none; }
+.chat-turn-rail::-webkit-scrollbar { display: none; }
+.chat-turn-rail .chat-turn-marker { flex: 0 0 20px; width: 28px; height: 20px; min-height: 20px; padding: 0; border-radius: 5px; }
+.chat-turn-marker-line { display: block; width: 10px; height: 3px; background: #c6cedb; border-radius: 2px; transition: width .15s, background .15s; }
+.chat-turn-marker.active .chat-turn-marker-line { width: 20px; background: #6875a1; }
+.chat-turn-marker:hover .chat-turn-marker-line { width: 20px; background: #8894b3; }
+.chat-turn-tooltip { display: grid; gap: 8px; max-width: 300px; line-height: 1.6; overflow-wrap: anywhere; }
+.chat-turn-tooltip strong { font-size: 12px; font-weight: 500; }
+.chat-turn-tooltip span { font-size: 11px; opacity: .8; }
+@media (max-width: 1000px) {
+  .chat-shell .chat-canvas { padding-right: 0; }
+  .chat-turn-rail { display: none; }
+  .chat-shell .composer { width: calc(100% - 32px); }
+  .chat-shell .message-stack { padding: 20px 16px; }
+}
+@media (hover: none) { .message-actions { opacity: 1; pointer-events: auto; } }

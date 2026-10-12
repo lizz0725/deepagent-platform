@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,7 @@ from deepagents.backends.utils import create_file_data
 from deepagents.middleware.summarization import ContextSize, SummarizationMiddleware
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.store.base import BaseStore
+from langchain.agents.middleware import AgentMiddleware
 
 from .agent_tools import (
     Context,
@@ -42,6 +44,35 @@ class AgentHandle:
     runtime_key: str
     agent: Any
     health: dict[str, Any]
+
+
+class MessageTimestampMiddleware(AgentMiddleware):
+    """Timestamp new messages without inventing dates for checkpoint history."""
+
+    def _stamp_latest(self, state, message_type):
+        messages = state.get("messages", [])
+        if not messages or messages[-1].type != message_type:
+            return None
+        message = messages[-1]
+        if message.additional_kwargs.get("created_at"):
+            return None
+        stamped = message.model_copy(update={"additional_kwargs": {
+            **message.additional_kwargs,
+            "created_at": datetime.now(timezone.utc).isoformat(),
+        }})
+        return {"messages": [stamped]}
+
+    def before_agent(self, state, runtime):
+        return self._stamp_latest(state, "human")
+
+    async def abefore_agent(self, state, runtime):
+        return self.before_agent(state, runtime)
+
+    def after_model(self, state, runtime):
+        return self._stamp_latest(state, "ai")
+
+    async def aafter_model(self, state, runtime):
+        return self.after_model(state, runtime)
 
 
 class AgentRuntimeManager:
@@ -247,7 +278,7 @@ class AgentRuntimeManager:
                 interrupt_on[name] = interrupt_config
 
         summary_config = runtime_summary_config(config.summary)
-        middleware = [ThinkingModeMiddleware()]
+        middleware = [ThinkingModeMiddleware(), MessageTimestampMiddleware()]
         if summary_config.get("enabled", True):
             summary_kwargs: dict[str, Any] = {
                 "model": model,

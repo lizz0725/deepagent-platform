@@ -1,4 +1,5 @@
 import { memo, type ReactNode } from 'react'
+import type { Root, Element, Text } from 'hast'
 import { Streamdown, defaultRehypePlugins, type CustomRendererProps, type PluginConfig } from 'streamdown'
 import { code } from '@streamdown/code'
 import { ChartVisualization, MermaidDiagram } from './Visualizations'
@@ -30,7 +31,26 @@ function MarkdownStrong({ children }: { children?: ReactNode }) {
 const components = { strong: MarkdownStrong }
 const linkSafety = { enabled: false }
 // Keep raw HTML uninterpreted, as in the previous Markdown renderer.
-const rehypePlugins = [defaultRehypePlugins.sanitize, defaultRehypePlugins.harden]
+// Decorate prose symbols without changing message text or touching code.
+function proseSymbols() {
+  return (tree: Root) => {
+    const decorate = (parent: Root | Element) => {
+      if (parent.type === 'element' && ['code', 'pre', 'svg', 'math'].includes(parent.tagName)) return
+      for (let index = parent.children.length - 1; index >= 0; index--) {
+        const node = parent.children[index]
+        if (node.type === 'element') { decorate(node); continue }
+        if (node.type !== 'text') continue
+        const decorated = node.value.split(/([★☆]+|[✓✔]+|[✗✘]+)/u).filter(Boolean).map((value): Text | Element => {
+          const tone = /^[★☆]/u.test(value) ? 'star' : /^[✓✔]/u.test(value) ? 'positive' : /^[✗✘]/u.test(value) ? 'negative' : null
+          return tone ? { type: 'element', tagName: 'span', properties: { className: ['prose-symbol', `prose-symbol-${tone}`] }, children: [{ type: 'text', value }] } : { type: 'text', value }
+        })
+        parent.children.splice(index, 1, ...decorated)
+      }
+    }
+    decorate(tree)
+  }
+}
+const rehypePlugins = [defaultRehypePlugins.sanitize, proseSymbols, defaultRehypePlugins.harden]
 
 export const MarkdownContent = memo(function MarkdownContent({ content, pending = false, visualizations = true }: { content: string; pending?: boolean; visualizations?: boolean }) {
   return <Streamdown
@@ -42,7 +62,7 @@ export const MarkdownContent = memo(function MarkdownContent({ content, pending 
     components={components}
     rehypePlugins={rehypePlugins}
     controls={controls}
-      translations={translations}
+    translations={translations}
     linkSafety={linkSafety}
     lineNumbers={false}
   >{content}</Streamdown>

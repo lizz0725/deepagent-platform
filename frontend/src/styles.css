@@ -372,3 +372,23 @@
 .chat-shell.premium-light .markdown-content [data-streamdown="code-block-copy-button"] { color: #667085; }
 .chat-shell.premium-light .markdown-content [data-streamdown="code-block-copy-button"]:hover { color: #344054; background: #e2e7ef; }
 .chat-shell.premium-light .markdown-content [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }
+
+/* Native emoji keep their system colors; text symbols use restrained accents. */
+.markdown-content { font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+.markdown-content .prose-symbol-star { color: #a77b24; letter-spacing: .06em; }
+.markdown-content .prose-symbol-positive { color: #32806b; }
+.markdown-content .prose-symbol-negative { color: #b15c66; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] { margin: 16px 0; border: 1px solid #dfe5ed; border-radius: 10px; background: #fff; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] table { margin: 0; border-collapse: separate; border-spacing: 0; font-size: .94em; line-height: 1.65; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] th,
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] td { padding: 11px 15px; border: 0; border-bottom: 1px solid #e9edf3; text-align: inherit; vertical-align: top; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] th { background: #f0f3f8; color: #344054; font-weight: 650; white-space: nowrap; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] td { color: #526174; background: #fff; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] tbody tr:nth-child(even) td { background: #fafbfd; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] tbody tr:hover td { background: #f1f5fa; }
+.chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] tbody tr:last-child td { border-bottom: 0; }
+@media (max-width: 640px) {
+  .chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] table { min-width: 520px; }
+  .chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] th,
+  .chat-shell.premium-light .markdown-content [data-streamdown="table-wrapper"] td { padding: 9px 12px; }
+}

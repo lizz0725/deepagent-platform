@@ -355,3 +355,20 @@
   .chat-shell .message-stack { padding: 20px 16px; }
 }
 @media (hover: none) { .message-actions { opacity: 1; pointer-events: auto; } }
+
+/* Streamdown code controls are styled explicitly because this app uses plain CSS. */
+.markdown-content [data-streamdown="code-block"] { position: relative; overflow: hidden; border: 1px solid #20324d; border-radius: 10px; background: #08111f; }
+.markdown-content [data-streamdown="code-block-header"] { display: flex; align-items: center; height: 38px; padding: 0 14px; border-bottom: 1px solid #20324d; color: #9fb0ca; opacity: 1; font-family: "DM Mono", monospace; }
+.markdown-content [data-streamdown="code-block-header"] + div:has([data-streamdown="code-block-actions"]) { position: absolute; top: 5px; right: 9px; }
+.markdown-content [data-streamdown="code-block-copy-button"] { display: inline-flex; align-items: center; justify-content: center; width: 28px; height: 28px; padding: 5px; color: #9fb0ca; background: transparent; border: 0; border-radius: 5px; cursor: pointer; }
+.markdown-content [data-streamdown="code-block-copy-button"]:hover { color: #eef4ff; background: #20324d; }
+.markdown-content [data-streamdown="code-block-copy-button"]:focus-visible { outline: 2px solid #6474cf; outline-offset: 1px; }
+.markdown-content [data-streamdown="code-block-copy-button"]:disabled { opacity: .45; cursor: not-allowed; }
+.markdown-content [data-streamdown="code-block-actions"] output { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.markdown-content [data-streamdown="code-block-body"] pre { padding: 14px; border: 0; border-radius: 0; line-height: 1.65; }
+.markdown-content [data-streamdown="code-block-body"] span[style] { color: var(--shiki-dark, var(--sdm-c, inherit)); }
+.chat-shell.premium-light .markdown-content [data-streamdown="code-block"] { background: #f7f9fc; border-color: #e2e7ef; }
+.chat-shell.premium-light .markdown-content [data-streamdown="code-block-header"] { color: #667085; background: #f0f3f8; border-bottom-color: #e2e7ef; }
+.chat-shell.premium-light .markdown-content [data-streamdown="code-block-copy-button"] { color: #667085; }
+.chat-shell.premium-light .markdown-content [data-streamdown="code-block-copy-button"]:hover { color: #344054; background: #e2e7ef; }
+.chat-shell.premium-light .markdown-content [data-streamdown="code-block-body"] span[style] { color: var(--sdm-c, inherit); }

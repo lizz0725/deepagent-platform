@@ -1,5 +1,6 @@
 import { memo, type ReactNode } from 'react'
 import { Streamdown, defaultRehypePlugins, type CustomRendererProps, type PluginConfig } from 'streamdown'
+import { code } from '@streamdown/code'
 import { ChartVisualization, MermaidDiagram } from './Visualizations'
 
 const ChartRenderer = memo(function ChartRenderer({ code, isIncomplete }: CustomRendererProps) {
@@ -12,12 +13,15 @@ const MermaidRenderer = memo(function MermaidRenderer({ code, isIncomplete }: Cu
 
 // Stable renderer identities preserve completed diagrams as tokens arrive.
 const visualizationPlugins: PluginConfig = {
+  code,
   renderers: [
     { language: 'chart', component: ChartRenderer },
     { language: 'mermaid', component: MermaidRenderer },
   ],
 }
-const textPlugins: PluginConfig = {}
+const textPlugins: PluginConfig = { code }
+const controls = { code: { copy: true, download: false }, table: false, mermaid: false, image: false }
+const translations = { copyCode: '复制代码', copied: '已复制' }
 // Preserve semantic emphasis and the existing theme's strong selectors without
 // depending on Streamdown's Tailwind utility classes.
 function MarkdownStrong({ children }: { children?: ReactNode }) {
@@ -37,7 +41,8 @@ export const MarkdownContent = memo(function MarkdownContent({ content, pending 
     plugins={visualizations ? visualizationPlugins : textPlugins}
     components={components}
     rehypePlugins={rehypePlugins}
-    controls={false}
+    controls={controls}
+      translations={translations}
     linkSafety={linkSafety}
     lineNumbers={false}
   >{content}</Streamdown>

@@ -9,7 +9,7 @@ test('trend preserves missing data, names and timeline subsets', () => {
   assert.deepEqual(option.series[0].data, [10, null])
   assert.equal(option.series[0].connectNulls, false)
   assert.equal(option.tooltip.renderMode, 'richText')
-  assert.equal(option.dataZoom.length, 2)
+  assert.deepEqual(option.dataZoom, [{ type: 'inside' }])
 })
 test('rejects invalid data and executable or unrestricted configuration', () => {
   for (const bad of [{ ...fixture, formatter: 'alert(1)' }, { ...fixture, data: [{ date: 'Jan', price: '10' }] }, { ...fixture, data: [{ date: 'Jan', price: Infinity }] }, { ...fixture, series: [] }, { ...fixture, type: 'custom' }, { ...fixture, data: [{ price: 10 }] }, { ...fixture, data: Array(2001).fill({ date: 'Jan', price: 1 }) }]) assert.throws(() => parseChart(bad))

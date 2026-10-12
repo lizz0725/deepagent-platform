@@ -2,7 +2,7 @@
 
 ## Source of truth
 - Status: Active
-- Last refreshed: 2026-10-09
+- Last refreshed: 2026-10-12
 - Primary product surfaces: React 管理后台、对话工作区
 - Evidence reviewed: `frontend/src/App.tsx`, `frontend/src/styles.css`, `deepagent_app/platform_config.py`, `deepagent_app/agent_runtime.py`, OpenDesign project `deep-agent-studio-admin-redesign`
 
@@ -44,7 +44,7 @@
 
 ## Accessibility
 - Target standard: 表单控件具备可见标签和键盘可操作性。
-- Keyboard/focus behavior: 原生 input/select/button，保持浏览器焦点顺序。
+- Keyboard/focus behavior: 使用 Ant Design 控件与 Modal 的焦点管理，保留标签与键盘操作；聊天输入支持中文输入法与 Shift+Enter。
 - Contrast/readability: 浅色背景下保证正文和辅助文字可读。
 - Screen-reader semantics: 使用 label、summary 和 button 语义。
 - Reduced motion and sensory considerations: 不依赖动画传达状态。
@@ -68,9 +68,9 @@
 - Microcopy rules: 明确 OR 语义、单位和默认行为。
 
 ## Implementation constraints
-- Framework/styling system: React + TypeScript + 现有 CSS。
-- Design-token constraints: 不引入新的 UI 框架或主题层。
-- Performance constraints: 配置表单不引入额外运行时依赖。
+- Framework/styling system: React + TypeScript + Ant Design 6 / Ant Design X 2；CSS 负责业务布局、Markdown 和图形画布。
+- Design-token constraints: 用户已选择 Ant Design 方案；UiProvider 统一浅色主题、中文 locale 和控件 token。
+- Performance constraints: 渐进替换基础控件，保留已有 AG-UI 状态、Streamdown、ECharts/Mermaid 和 ChatScrollArea 滚动控制。
 - Compatibility constraints: 兼容旧的 `summary.trigger/keep` JSON。
 - Test/screenshot expectations: 前端 typecheck/build，后端单元测试和运行时配置测试。
 

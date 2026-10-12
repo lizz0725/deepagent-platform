@@ -47,10 +47,10 @@ export function chartOption(spec: ChartSpec, count = spec.data.length): EChartsO
   if (spec.type === 'pie') return { ...base, series: [{ type: 'pie', radius: ['25%', '65%'], top: 30, data: rows.map(row => ({ name: String(row[spec.xField]), value: row[spec.series[0].field] as number })) }] }
   return {
     ...base,
-    grid: { top: 50, bottom: 75, left: 65, right: 30, outerBounds: { top: 35, bottom: 60, left: 10, right: 10 } },
+    grid: { top: 50, bottom: 40, left: 65, right: 30, outerBounds: { top: 35, bottom: 25, left: 10, right: 10 } },
     xAxis: { type: spec.type === 'scatter' ? 'value' : 'category', name: spec.xLabel, data: spec.type === 'scatter' ? undefined : rows.map(row => String(row[spec.xField])) },
     yAxis: { type: 'value', name: spec.yLabel },
-    dataZoom: [{ type: 'inside' }, { type: 'slider', bottom: 12 }],
+    dataZoom: [{ type: 'inside' }],
     series: spec.series.map(s => ({ name: s.name || s.field, type: spec.type === 'area' ? 'line' : spec.type, areaStyle: spec.type === 'area' ? {} : undefined, connectNulls: false, data: rows.map(row => spec.type === 'scatter' ? [row[spec.xField], row[s.field]] : row[s.field]) })),
   } as EChartsOption
 }

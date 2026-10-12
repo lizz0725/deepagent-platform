@@ -7,6 +7,7 @@ import { ChatScrollArea } from './ChatScrollArea'
 import { interruptValue, isApproval } from './chat-interrupt'
 import { QuestionCard } from './QuestionCard'
 import { MessageActions } from './MessageActions'
+import { useChatSessions } from './useChatSessions'
 import { conversationTurns, mergeTextMessage, type TextPart } from './chat-text'
 import { ChartVisualization, MermaidDiagram } from './Visualizations'
 import {
@@ -214,22 +215,31 @@ function ChatAppAguiSdk() {
   const [user, setUser] = useState<any | null>(null)
   const [agents, setAgents] = useState<Agent[]>([])
   const [conversations, setConversations] = useState<Conversation[]>([])
-  const [current, setCurrent] = useState<Conversation | null>(null)
-  const [draftAgent, setDraftAgent] = useState<Agent | null>(null)
-  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const sessions = useChatSessions(() => ({
+    current: null as Conversation | null,
+    draftAgent: null as Agent | null,
+    messages: [] as ChatMessage[],
+    input: '', busy: false,
+    runStatus: 'idle' as 'idle' | 'running' | 'waiting' | 'completed' | 'error' | 'cancelled',
+    runStep: '', error: '', hasRun: false,
+    agentRef: { current: null as HttpAgent | null },
+    abortRef: { current: null as AbortController | null },
+    pendingThreadRef: { current: null as string | null },
+  }))
+  const { current, draftAgent, messages, input, busy, runStatus, runStep, error, agentRef, abortRef, pendingThreadRef } = sessions.state
+  const setCurrent = sessions.setter('current')
+  const setDraftAgent = sessions.setter('draftAgent')
+  const setMessages = sessions.setter('messages')
+  const setInput = sessions.setter('input')
+  const setBusy = sessions.setter('busy')
+  const setRunStatus = sessions.setter('runStatus')
+  const setRunStep = sessions.setter('runStep')
+  const setError = sessions.setter('error')
   const [picker, setPicker] = useState(false)
   const [selected, setSelected] = useState<Agent | null>(null)
-  const [input, setInput] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [runStatus, setRunStatus] = useState<'idle' | 'running' | 'waiting' | 'completed' | 'error' | 'cancelled'>('idle')
-  const [runStep, setRunStep] = useState('')
   const [refreshing, setRefreshing] = useState(false)
-  const [error, setError] = useState('')
   const [showHistory, setShowHistory] = useState(true)
   const [showAllConversations, setShowAllConversations] = useState(false)
-  const agentRef = useRef<HttpAgent | null>(null)
-  const abortRef = useRef<AbortController | null>(null)
-  const pendingThreadRef = useRef<string | null>(null)
   const historyRequest = useRef(0)
   const [historyLoading, setHistoryLoading] = useState<string | null>(null)
 
@@ -261,6 +271,7 @@ function ChatAppAguiSdk() {
         setCurrent(data.conversation)
         setDraftAgent(null)
         pendingThreadRef.current = threadId
+        setConversations(items => items.some(item => item.thread_id === threadId) ? items : [data.conversation, ...items])
       } catch (e) { setError((e as Error).message) }
     }
   }
@@ -368,27 +379,33 @@ function ChatAppAguiSdk() {
   const newChat = () => {
     historyRequest.current += 1
     setHistoryLoading(null)
-    abortRef.current?.abort()
-    agentRef.current = null
-    pendingThreadRef.current = null
-    setCurrent(null); setDraftAgent(null); setMessages([]); setSelected(null); setPicker(true); setRunStatus('idle'); setRunStep(''); setError('')
+    sessions.selectSession(crypto.randomUUID())
+    setSelected(null); setPicker(true)
   }
 
   const loadConversation = async (conversation: Conversation) => {
     const request = ++historyRequest.current
     if (current?.thread_id === conversation.thread_id) { setHistoryLoading(null); return }
-    abortRef.current?.abort()
+    const cached = sessions.getSession(conversation.thread_id)
+    if (cached?.hasRun) {
+      sessions.selectSession(conversation.thread_id)
+      setSelected(agents.find(a => a.id === conversation.agent_id) || null)
+      setHistoryLoading(null)
+      return
+    }
     setHistoryLoading(conversation.thread_id)
-    setError('')
     try {
       const data = await api<{ conversation: Conversation; messages: ChatMessage[] }>(`/api/conversations/${conversation.thread_id}/messages`)
       if (request !== historyRequest.current) return
-      // Commit the conversation and its messages together: changing the thread
-      // first would remount the previous thread's charts under the new keys.
-      setCurrent(data.conversation); setDraftAgent(null); setSelected(agents.find((a) => a.id === data.conversation.agent_id) || null); setRunStatus('idle'); setRunStep('')
-      setMessages(data.messages)
-      agentRef.current = createAgent(conversation.thread_id, data.messages)
-      pendingThreadRef.current = conversation.thread_id
+      // Switch the whole view atomically. The previous session's stream keeps
+      // writing to its own state while this history request is in flight.
+      sessions.selectSession(conversation.thread_id, {
+        current: data.conversation, draftAgent: null, messages: data.messages,
+        input: '', busy: false, runStatus: 'idle', runStep: '', error: '', hasRun: false,
+        agentRef: { current: createAgent(conversation.thread_id, data.messages) },
+        abortRef: { current: null }, pendingThreadRef: { current: conversation.thread_id },
+      })
+      setSelected(agents.find(a => a.id === data.conversation.agent_id) || null)
     } catch (e) { if (request === historyRequest.current) setError((e as Error).message) }
     finally { if (request === historyRequest.current) setHistoryLoading(null) }
   }
@@ -399,7 +416,7 @@ function ChatAppAguiSdk() {
   const send = async () => {
     const text = input.trim(); if (!text || busy || historyLoading || !currentAgent) return
     const assistantIndex = messages.length + 1
-    const threadId = current?.thread_id || pendingThreadRef.current || crypto.randomUUID()
+    const threadId = current?.thread_id || pendingThreadRef.current || sessions.key
     pendingThreadRef.current = threadId
     const agent = agentRef.current || createAgent(threadId)
     agentRef.current = agent
@@ -407,13 +424,14 @@ function ChatAppAguiSdk() {
     const agentId = current?.agent_id || currentAgent.id
     const createdAt = new Date().toISOString()
     agent.addMessage({ id: crypto.randomUUID(), role: 'user', content: text, metadata: { created_at: createdAt } })
+    sessions.setter('hasRun')(true)
     setInput(''); setBusy(true); setRunStatus('running'); setRunStep('准备运行…')
     setMessages((items) => [...items, { role: 'user', content: text, created_at: createdAt }, { role: 'agent', content: '', created_at: createdAt, pending: true, status: 'working' }])
     try {
       await runAgent(agent, assistantIndex, controller, { runId: crypto.randomUUID(), forwardedProps: { agent_id: agentId } })
     } catch (e) {
       if (!controller.signal.aborted) { setRunStatus('error'); setRunStep('运行失败'); setError((e as Error).message); updateMessage(assistantIndex, (item) => ({ ...item, content: item.content || `请求失败：${(e as Error).message}`, pending: false, status: 'error' })) }
-    } finally { if (abortRef.current === controller) abortRef.current = null; setBusy(false); finishRun() }
+    } finally { if (abortRef.current === controller) { abortRef.current = null; setBusy(false) }; finishRun() }
   }
 
   const stopRun = () => {
@@ -426,11 +444,12 @@ function ChatAppAguiSdk() {
     const threadId = current?.thread_id || pendingThreadRef.current
     if (!threadId || busy || !agentRef.current) return
     const continuationIndex = messages.length
+    sessions.setter('hasRun')(true)
     const controller = new AbortController(); abortRef.current = controller; setBusy(true); setRunStatus('running'); setRunStep('正在提交恢复信息…')
     setMessages((items) => [...items.map((item, itemIndex) => itemIndex === index ? { ...item, pending: false, status: 'completed', ...(item.approval ? { approval: { ...item.approval, resolved: true } } : {}), ...(item.question ? { question: { ...item.question, resolved: true } } : {}) } : item), { role: 'agent', content: '', created_at: new Date().toISOString(), pending: true, status: 'working' }])
     try { await runAgent(agentRef.current, continuationIndex, controller, { runId: crypto.randomUUID(), resume: [entry], forwardedProps: { agent_id: current?.agent_id || currentAgent?.id } }) }
     catch (e) { if (!controller.signal.aborted) { setRunStatus('error'); setError((e as Error).message); updateMessage(continuationIndex, (item) => ({ ...item, pending: false, status: 'error', content: item.content || `请求失败：${(e as Error).message}` })) } }
-    finally { if (abortRef.current === controller) abortRef.current = null; setBusy(false); finishRun() }
+    finally { if (abortRef.current === controller) { abortRef.current = null; setBusy(false) }; finishRun() }
   }
 
   const resumeApproval = (index: number, approved: boolean) => {
@@ -448,7 +467,7 @@ function ChatAppAguiSdk() {
   if (!user) return <AuthGate onSuccess={setUser} />
   const visibleConversations = showAllConversations ? conversations : (() => { const preview = conversations.slice(0, HISTORY_PREVIEW_COUNT); if (current && !preview.some((conversation) => conversation.thread_id === current.thread_id)) return [...preview, current]; return preview })()
   const hasHiddenConversations = conversations.length > HISTORY_PREVIEW_COUNT
-  return <div className="app-shell chat-shell premium-light"><aside className={`sidebar ${showHistory ? '' : 'collapsed'}`}><div className="sidebar-top"><Brand compact /><Button type="text" className="icon-button hide-desktop" onClick={() => setShowHistory(!showHistory)}><Menu size={17} /></Button></div><Button type="primary" className="new-chat primary" onClick={newChat}><Plus size={17} />新建聊天</Button><div className="sidebar-label">最近对话 <span>{conversations.length}</span></div><div className={`conversation-list ${showAllConversations ? 'expanded' : ''}`}>{visibleConversations.map((conversation) => <Button type="text" key={conversation.thread_id} className={`conversation-row ${(historyLoading || current?.thread_id) === conversation.thread_id ? 'active' : ''}`} onClick={() => loadConversation(conversation)}><MessageSquare size={15} /><span>{conversation.title}</span><small>v{conversation.agent_version}</small></Button>)}</div>{hasHiddenConversations && <Button type="text" className={`history-toggle ${showAllConversations ? 'expanded' : ''}`} htmlType="button" onClick={() => setShowAllConversations((expanded) => !expanded)}>{showAllConversations ? '收起历史会话' : `查看其余 ${conversations.length - visibleConversations.length} 个会话`}<ChevronDown size={14} /></Button>}<div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{user.username?.slice(0, 1).toUpperCase()}</div><div><strong>{user.username}</strong><span>个人工作区</span></div><Button type="text" className="icon-button" onClick={async () => { await api('/api/logout', { method: 'POST' }); setUser(null) }}><LogOut size={15} /></Button></div></div></aside><main className="chat-main"><header className="topbar"><div className="mobile-brand"><Brand compact /></div><div className="chat-context">{current || draftAgent ? <><div className="context-agent">{currentAgent?.icon || '✦'}</div><div><strong>{currentAgent?.name || '智能体会话'}</strong><span><LockKeyhole size={12} />{current ? `会话已锁定 · v${current.agent_version}` : '已选择 · 发送第一条消息后锁定'}</span></div></> : <div><strong>开始一段新对话</strong><span>先选择智能体，再发送第一条消息</span></div>}</div><div className="top-actions">{current && <Button className="ghost-button" onClick={refreshAgent} disabled={refreshing}><RefreshCw size={15} className={refreshing ? 'spin' : ''} />刷新运行时</Button>}<Button type="text" className="icon-button hide-mobile" onClick={() => setShowHistory(!showHistory)}><Menu size={17} /></Button></div></header><section className="chat-canvas" aria-busy={Boolean(historyLoading)}>{historyLoading && <div className="history-loading" role="status">正在加载历史会话…</div>}{!current && !draftAgent ? <EmptyState icon={Bot} title="选择一个智能体开始" body="每个会话会固定使用所选智能体的配置版本，确保上下文与工具权限稳定。" action={<Button type="primary" className="primary" onClick={() => setPicker(true)}><WandSparkles size={16} />选择智能体</Button>} /> : <ChatScrollArea turns={conversationTurns(messages)} sessionKey={`${current?.thread_id || draftAgent?.id || 'draft'}-${messages.filter(message => message.role === 'user').length}`}>{messages.length === 0 && <div className="welcome-card"><div className="welcome-orb"><Sparkles size={25} /></div><div><div className="eyebrow">AGENT READY · {current?.runtime_key || 'WAITING FOR FIRST MESSAGE'}</div><h2>你好，我是 {currentAgent?.name || '你的智能体'}</h2><p>{current ? '我会在这个会话中持续使用同一份配置。你可以直接描述目标，也可以让我先规划。' : '已选择智能体；发送第一条消息后，系统会创建并锁定本次会话。'}</p></div></div>}{messages.map((message, index) => <div className={`message ${message.role}`} data-message-index={index} key={`${current?.thread_id || 'draft'}-${index}`}><div className="message-avatar">{message.role === 'user' ? user.username?.slice(0, 1).toUpperCase() : currentAgent?.icon || '✦'}</div><div className="message-body">{message.role === 'agent' && shouldShowReasoning(message) && <details className="reasoning"><summary>模型思考（默认折叠）</summary><MarkdownContent content={message.reasoning || ''} visualizations={false} /></details>}{message.subagents?.map((subagent) => <div className={`tool-call-card ${subagent.status}`} key={subagent.id}><div className="tool-call-head"><Bot size={13} /><strong>子智能体 · {subagent.name}</strong><span>{subagent.status === 'running' ? '执行中' : subagent.status === 'error' ? '失败' : '已完成'}</span></div>{subagent.message && <pre>{subagent.message}</pre>}</div>)}{message.toolCalls?.map((tool) => <RegisteredToolCard key={tool.id} name={tool.name} status={tool.status} parameters={tool.args} result={tool.result} />)} <Bubble className="message-bubble" content={message.content} typing={false} variant="borderless" contentRender={() => <div className="message-text">{message.content ? <MarkdownContent content={message.content} pending={message.pending} visualizations={message.role === 'agent'} /> : message.pending ? <span className="typing"><i /><i /><i /></span> : ''}</div>} />{message.pending && <div className="agent-progress"><span className="progress-dot" />{message.status === 'tool' ? '正在执行工具…' : message.status === 'subagent' ? '正在运行子智能体…' : runStep || '正在处理…'}</div>}{message.approval && <div className="interrupt-card"><div><strong>需要人工审核</strong><span>{interruptText(message.approval.value)}</span></div>{message.approval.resolved ? <em>已提交决定</em> : <div className="interrupt-actions"><Button className="ghost-button" disabled={busy} onClick={() => resumeApproval(index, false)}>拒绝</Button><Button type="primary" className="primary" disabled={busy} onClick={() => resumeApproval(index, true)}><Check size={14} />批准</Button></div>}</div>}{message.question && <QuestionCard key={message.question.id} value={message.question.value} message={message.question.message} resolved={message.question.resolved} busy={busy} onAnswer={answer => { void resumeQuestion(index, answer) }} /> }<MessageActions content={message.content} createdAt={message.created_at} /></div></div>)}</ChatScrollArea>}</section>{(current || draftAgent) && <div className="composer"><div className="composer-lock"><LockKeyhole size={13} />{current ? `${currentAgent?.name || '智能体'} · 配置 v${current.agent_version} · 不可切换` : `${currentAgent?.name || '智能体'} · 发送首条消息后锁定`}</div><Sender className="composer-sender" value={input} onChange={setInput} onSubmit={() => { void send() }} onCancel={stopRun} loading={busy} disabled={Boolean(historyLoading)} readOnly={busy} placeholder="告诉智能体你想完成什么…" autoSize={{ minRows: 1, maxRows: 6 }} suffix={(_, { components: { SendButton, LoadingButton } }) => busy ? <LoadingButton className="send-button stop-button" aria-label="停止生成" disabled={Boolean(historyLoading)} icon={<Square size={16} />} /> : <SendButton className="send-button" aria-label="发送消息" disabled={Boolean(historyLoading) || !input.trim()} icon={<Send size={17} />} />} onKeyDown={(event) => { if ((event.key === 'Enter' || event.keyCode === 229) && (event.nativeEvent.isComposing || event.keyCode === 229)) return false }} /><div className="composer-hint"><span>{busy ? '正在运行 · 点击方形按钮停止' : 'Enter 发送 · Shift + Enter 换行'}</span><span><ShieldCheck size={13} />工具权限由当前 Agent 配置控制</span></div></div>}</main>{picker && <AgentPicker agents={agents} selected={selected} setSelected={setSelected} onClose={() => setPicker(false)} onConfirm={chooseAgent} busy={busy} locked={Boolean(current)} />}{error && <Toast message={error} onClose={() => setError('')} />}</div>
+  return <div className="app-shell chat-shell premium-light"><aside className={`sidebar ${showHistory ? '' : 'collapsed'}`}><div className="sidebar-top"><Brand compact /><Button type="text" className="icon-button hide-desktop" onClick={() => setShowHistory(!showHistory)}><Menu size={17} /></Button></div><Button type="primary" className="new-chat primary" onClick={newChat}><Plus size={17} />新建聊天</Button><div className="sidebar-label">最近对话 <span>{conversations.length}</span></div><div className={`conversation-list ${showAllConversations ? 'expanded' : ''}`}>{visibleConversations.map((conversation) => <Button type="text" key={conversation.thread_id} className={`conversation-row ${(historyLoading || current?.thread_id) === conversation.thread_id ? 'active' : ''}`} onClick={() => loadConversation(conversation)}><MessageSquare size={15} /><span>{conversation.title}</span><small>{sessions.getSession(conversation.thread_id)?.busy ? '生成中' : `v${conversation.agent_version}`}</small></Button>)}</div>{hasHiddenConversations && <Button type="text" className={`history-toggle ${showAllConversations ? 'expanded' : ''}`} htmlType="button" onClick={() => setShowAllConversations((expanded) => !expanded)}>{showAllConversations ? '收起历史会话' : `查看其余 ${conversations.length - visibleConversations.length} 个会话`}<ChevronDown size={14} /></Button>}<div className="sidebar-bottom"><div className="user-chip"><div className="avatar">{user.username?.slice(0, 1).toUpperCase()}</div><div><strong>{user.username}</strong><span>个人工作区</span></div><Button type="text" className="icon-button" onClick={async () => { await api('/api/logout', { method: 'POST' }); sessions.resetSessions(session => session.abortRef.current?.abort()); setUser(null) }}><LogOut size={15} /></Button></div></div></aside><main className="chat-main"><header className="topbar"><div className="mobile-brand"><Brand compact /></div><div className="chat-context">{current || draftAgent ? <><div className="context-agent">{currentAgent?.icon || '✦'}</div><div><strong>{currentAgent?.name || '智能体会话'}</strong><span><LockKeyhole size={12} />{current ? `会话已锁定 · v${current.agent_version}` : '已选择 · 发送第一条消息后锁定'}</span></div></> : <div><strong>开始一段新对话</strong><span>先选择智能体，再发送第一条消息</span></div>}</div><div className="top-actions">{current && <Button className="ghost-button" onClick={refreshAgent} disabled={refreshing}><RefreshCw size={15} className={refreshing ? 'spin' : ''} />刷新运行时</Button>}<Button type="text" className="icon-button hide-mobile" onClick={() => setShowHistory(!showHistory)}><Menu size={17} /></Button></div></header><section className="chat-canvas" aria-busy={Boolean(historyLoading)}>{historyLoading && <div className="history-loading" role="status">正在加载历史会话…</div>}{!current && !draftAgent ? <EmptyState icon={Bot} title="选择一个智能体开始" body="每个会话会固定使用所选智能体的配置版本，确保上下文与工具权限稳定。" action={<Button type="primary" className="primary" onClick={() => setPicker(true)}><WandSparkles size={16} />选择智能体</Button>} /> : <ChatScrollArea turns={conversationTurns(messages)} sessionKey={`${current?.thread_id || draftAgent?.id || 'draft'}-${messages.filter(message => message.role === 'user').length}`}>{messages.length === 0 && <div className="welcome-card"><div className="welcome-orb"><Sparkles size={25} /></div><div><div className="eyebrow">AGENT READY · {current?.runtime_key || 'WAITING FOR FIRST MESSAGE'}</div><h2>你好，我是 {currentAgent?.name || '你的智能体'}</h2><p>{current ? '我会在这个会话中持续使用同一份配置。你可以直接描述目标，也可以让我先规划。' : '已选择智能体；发送第一条消息后，系统会创建并锁定本次会话。'}</p></div></div>}{messages.map((message, index) => <div className={`message ${message.role}`} data-message-index={index} key={`${current?.thread_id || 'draft'}-${index}`}><div className="message-avatar">{message.role === 'user' ? user.username?.slice(0, 1).toUpperCase() : currentAgent?.icon || '✦'}</div><div className="message-body">{message.role === 'agent' && shouldShowReasoning(message) && <details className="reasoning"><summary>模型思考（默认折叠）</summary><MarkdownContent content={message.reasoning || ''} visualizations={false} /></details>}{message.subagents?.map((subagent) => <div className={`tool-call-card ${subagent.status}`} key={subagent.id}><div className="tool-call-head"><Bot size={13} /><strong>子智能体 · {subagent.name}</strong><span>{subagent.status === 'running' ? '执行中' : subagent.status === 'error' ? '失败' : '已完成'}</span></div>{subagent.message && <pre>{subagent.message}</pre>}</div>)}{message.toolCalls?.map((tool) => <RegisteredToolCard key={tool.id} name={tool.name} status={tool.status} parameters={tool.args} result={tool.result} />)} <Bubble className="message-bubble" content={message.content} typing={false} variant="borderless" contentRender={() => <div className="message-text">{message.content ? <MarkdownContent content={message.content} pending={message.pending} visualizations={message.role === 'agent'} /> : message.pending ? <span className="typing"><i /><i /><i /></span> : ''}</div>} />{message.pending && <div className="agent-progress"><span className="progress-dot" />{message.status === 'tool' ? '正在执行工具…' : message.status === 'subagent' ? '正在运行子智能体…' : runStep || '正在处理…'}</div>}{message.approval && <div className="interrupt-card"><div><strong>需要人工审核</strong><span>{interruptText(message.approval.value)}</span></div>{message.approval.resolved ? <em>已提交决定</em> : <div className="interrupt-actions"><Button className="ghost-button" disabled={busy} onClick={() => resumeApproval(index, false)}>拒绝</Button><Button type="primary" className="primary" disabled={busy} onClick={() => resumeApproval(index, true)}><Check size={14} />批准</Button></div>}</div>}{message.question && <QuestionCard key={message.question.id} value={message.question.value} message={message.question.message} resolved={message.question.resolved} busy={busy} onAnswer={answer => { void resumeQuestion(index, answer) }} /> }<MessageActions content={message.content} createdAt={message.created_at} /></div></div>)}</ChatScrollArea>}</section>{(current || draftAgent) && <div className="composer"><div className="composer-lock"><LockKeyhole size={13} />{current ? `${currentAgent?.name || '智能体'} · 配置 v${current.agent_version} · 不可切换` : `${currentAgent?.name || '智能体'} · 发送首条消息后锁定`}</div><Sender className="composer-sender" value={input} onChange={setInput} onSubmit={() => { void send() }} onCancel={stopRun} loading={busy} disabled={Boolean(historyLoading)} readOnly={busy} placeholder="告诉智能体你想完成什么…" autoSize={{ minRows: 1, maxRows: 6 }} suffix={(_, { components: { SendButton, LoadingButton } }) => busy ? <LoadingButton className="send-button stop-button" aria-label="停止生成" disabled={Boolean(historyLoading)} icon={<Square size={16} />} /> : <SendButton className="send-button" aria-label="发送消息" disabled={Boolean(historyLoading) || !input.trim()} icon={<Send size={17} />} />} onKeyDown={(event) => { if ((event.key === 'Enter' || event.keyCode === 229) && (event.nativeEvent.isComposing || event.keyCode === 229)) return false }} /><div className="composer-hint"><span>{busy ? '正在运行 · 点击方形按钮停止' : 'Enter 发送 · Shift + Enter 换行'}</span><span><ShieldCheck size={13} />工具权限由当前 Agent 配置控制</span></div></div>}</main>{picker && <AgentPicker agents={agents} selected={selected} setSelected={setSelected} onClose={() => setPicker(false)} onConfirm={chooseAgent} busy={busy} locked={Boolean(current)} />}{error && <Toast message={error} onClose={() => setError('')} />}</div>
 }
 
 function AgentPicker({ agents, selected, setSelected, onClose, onConfirm, busy, locked }: { agents: Agent[]; selected: Agent | null; setSelected: (agent: Agent) => void; onClose: () => void; onConfirm: () => void; busy: boolean; locked?: boolean }) {

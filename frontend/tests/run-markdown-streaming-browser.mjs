@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 
-const cli = ['--yes', '--package', '@playwright/cli', 'playwright-cli', '--session', 'markdown-streaming-regression']
+const cli = ['--yes', '--package', '@playwright/cli', 'playwright-cli', '--session', process.env.PLAYWRIGHT_CLI_SESSION || 'markdown-streaming-regression']
 const run = (...args) => execFileSync('npx', [...cli, ...args], { encoding: 'utf8', timeout: 120000 })
 try {
   run('open', process.env.MARKDOWN_TEST_URL || 'http://127.0.0.1:5178/static/app/')

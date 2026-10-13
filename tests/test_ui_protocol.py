@@ -162,7 +162,27 @@ class UiProtocolTests(unittest.TestCase):
         first_tool_calls = messages[0]["toolCalls"]
         self.assertEqual(first_tool_calls[0]["result"]["ui"]["component"], "chart")
         self.assertEqual(first_tool_calls[1]["result"]["ui"]["component"], "mermaid")
-        self.assertNotIn("toolCalls", messages[1])
+        self.assertEqual(len(messages), 1)
+        self.assertEqual(messages[0]["content"], "between")
+
+    def test_history_groups_ai_tool_rounds_into_one_assistant_turn(self):
+        messages = _conversation_history_messages([
+            FakeMessage("human", "first question"),
+            FakeMessage("ai", "Checking the files."),
+            FakeMessage("ai", "", tool_calls=[{"id": "ls-1", "name": "ls", "args": {}}]),
+            FakeMessage("tool", "facts.md", tool_call_id="ls-1"),
+            FakeMessage("ai", "I found the file.", tool_calls=[{"id": "read-1", "name": "read_file", "args": {"file_path": "facts.md"}}]),
+            FakeMessage("tool", "remembered facts", tool_call_id="read-1"),
+            FakeMessage("ai", "Here is the answer."),
+            FakeMessage("human", "second question"),
+            FakeMessage("ai", "A separate answer."),
+        ])
+
+        self.assertEqual([message["role"] for message in messages], ["user", "agent", "user", "agent"])
+        assistant = messages[1]
+        self.assertEqual(assistant["content"], "Checking the files.\n\nI found the file.\n\nHere is the answer.")
+        self.assertEqual([call["id"] for call in assistant["toolCalls"]], ["ls-1", "read-1"])
+        self.assertEqual([item["id"] for item in assistant["activityOrder"]], ["ls-1", "read-1"])
 
     def test_default_agent_skill_migration_is_idempotent_and_preserves_existing_skills(self):
         existing_skill_id = str(uuid4())

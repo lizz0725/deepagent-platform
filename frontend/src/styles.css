@@ -88,9 +88,11 @@
 .tool-call-row.ant-collapse > .ant-collapse-item > .ant-collapse-header { min-height: 28px; padding: 4px 0; align-items: center; }
 .tool-call-row .ant-collapse-header-text { min-width: 0; }
 .tool-call-row .ant-collapse-expand-icon { color: #8a96a8; }
-.tool-call-row .studio-disclosure.ant-collapse > .ant-collapse-item > .ant-collapse-header { min-height: 22px; padding: 3px 0; color: #667085; font-size: 10px; line-height: 1.4; }
+.tool-call-row .studio-disclosure.ant-collapse > .ant-collapse-item > .ant-collapse-header { min-height: 20px; padding: 2px 0; color: #667085; font-size: 9px; line-height: 1.35; }
+.tool-call-row .studio-disclosure.ant-collapse .ant-collapse-header-text { font-size: 9px; line-height: 1.35; }
 .tool-call-row .studio-disclosure.ant-collapse .ant-collapse-expand-icon { padding-inline-end: 4px; color: #8a96a8; }
-.tool-call-row .studio-disclosure.ant-collapse .ant-collapse-expand-icon .ant-collapse-arrow { width: 11px; height: 11px; }
+.tool-call-row .studio-disclosure.ant-collapse .ant-collapse-expand-icon .ant-collapse-arrow { width: 10px; height: 10px; }
+.tool-call-row .studio-disclosure.ant-collapse .ant-collapse-expand-icon .ant-collapse-arrow > svg { width: 10px; height: 10px; }
 .tool-call-row .studio-disclosure.ant-collapse > .ant-collapse-item > .ant-collapse-panel > .ant-collapse-body { padding: 1px 0 4px; }
 .tool-call-row pre { max-height: 180px; overflow: auto; margin: 0; padding: 7px 8px; color: #526174; background: #f7f9fc; border: 1px solid #e2e7ef; border-radius: 6px; font-family: "DM Mono", monospace; font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
 .agent-progress { display: flex; align-items: center; gap: 7px; margin-top: 8px; color: #778dab; font-size: 10px; }

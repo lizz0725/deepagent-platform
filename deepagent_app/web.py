@@ -709,26 +709,34 @@ async def conversation_messages(thread_id: str, user=Depends(_current_user)):
 
 
 def _conversation_history_messages(raw_messages: list[Any]) -> list[dict[str, Any]]:
-    """Convert LangGraph checkpoint messages into the browser history shape."""
+    """Convert checkpoint messages into one browser assistant message per user turn."""
     messages: list[dict[str, Any]] = []
     tool_call_owner: dict[str, dict[str, Any]] = {}
+    assistant_turn: dict[str, Any] | None = None
     for message in raw_messages:
         if _is_summary_message(message):
             continue
         message_type = getattr(message, "type", None)
         if message_type == "human":
+            assistant_turn = None
             _reasoning, text = _message_parts_from_message(message)
             messages.append({"role": "user", "content": text, "reasoning": "", "created_at": (getattr(message, "additional_kwargs", {}) or {}).get("created_at")})
             continue
         if message_type == "ai":
             reasoning, text = _message_parts_from_message(message)
-            item: dict[str, Any] = {"role": "agent", "content": text, "reasoning": reasoning, "created_at": (getattr(message, "additional_kwargs", {}) or {}).get("created_at")}
+            if assistant_turn is None:
+                assistant_turn = {"role": "agent", "content": "", "reasoning": "", "created_at": (getattr(message, "additional_kwargs", {}) or {}).get("created_at"), "toolCalls": [], "activityOrder": []}
+                messages.append(assistant_turn)
+            if text:
+                assistant_turn["content"] = "\n\n".join(filter(None, [assistant_turn["content"], text]))
+            if reasoning:
+                assistant_turn["reasoning"] = "\n\n".join(filter(None, [assistant_turn["reasoning"], reasoning]))
             tool_calls = _history_tool_calls_from_message(message)
             if tool_calls:
-                item["toolCalls"] = tool_calls
                 for call in tool_calls:
                     tool_call_owner[call["id"]] = call
-            messages.append(item)
+                    assistant_turn["toolCalls"].append(call)
+                    assistant_turn["activityOrder"].append({"kind": "tool", "id": call["id"]})
             continue
         if message_type == "tool":
             tool_id = str(getattr(message, "tool_call_id", "") or getattr(message, "id", "") or "")
@@ -737,6 +745,13 @@ def _conversation_history_messages(raw_messages: list[Any]) -> list[dict[str, An
             call = tool_call_owner[tool_id]
             call["result"] = _parse_tool_result(getattr(message, "content", ""))
             call["status"] = "complete"
+    for message in messages:
+        if message["role"] == "agent":
+            if not message["toolCalls"]:
+                message.pop("toolCalls")
+                message.pop("activityOrder")
+            elif not message["activityOrder"]:
+                message.pop("activityOrder")
     return messages
 
 

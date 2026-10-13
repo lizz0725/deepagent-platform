@@ -337,8 +337,9 @@ async (page) => {
       arrowWidth: arrow ? getComputedStyle(arrow).width : null,
     }
   })
-  assert(disclosureStyles.labelSize === disclosureStyles.parentSize, 'Tool detail labels should match the parent tool row font size')
-  assert(disclosureStyles.arrowWidth === '11px', 'Tool detail disclosure icon should use the compact icon size')
+  assert(Number.parseFloat(disclosureStyles.labelSize) < Number.parseFloat(disclosureStyles.parentSize), 'Tool detail labels should be visually subordinate to the parent tool row')
+  assert(disclosureStyles.labelSize === '9px', 'Tool detail labels should use the compact font size')
+  assert(disclosureStyles.arrowWidth === '10px', 'Tool detail disclosure icon should use the compact icon size')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
   assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), 'Tool row did not collapse again')
   const globCard = page.locator('.tool-call-row').filter({ has: page.locator('strong', { hasText: /^glob$/ }) }).last()

@@ -301,7 +301,7 @@ function MessageProcess({ message, index, busy, onResumeApproval, onResumeQuesti
       {activities.map(({ kind, item }) => {
         if (kind === 'tool') return <RegisteredToolCard key={item.id} name={item.name} status={item.status} parameters={item.args} result={item.result} />
         if (kind === 'subagent') return <div className={`tool-call-row subagent-row ${item.status}`} key={item.id}><div className="tool-call-head"><Bot size={13} /><strong>子智能体 · {item.name}</strong><span>{item.status === 'running' ? '执行中' : item.status === 'error' ? '失败' : '已完成'}</span></div>{item.message && <pre>{item.message}</pre>}</div>
-        if (kind === 'approval') return <Card className="interrupt-card" key={item.id} styles={{ body: { padding: 0 } }}><div><strong>需要人工审核</strong><span>{interruptText(item.value)}</span></div><span className="interrupt-resolved">{item.decision === 'approved' ? '已批准' : item.decision === 'rejected' ? '已拒绝' : '已提交决定'}</span></Card>
+        if (kind === 'approval') return <Card className="interrupt-card interrupt-record" key={item.id} styles={{ body: { padding: 0 } }}><div className="interrupt-record-main"><strong>人工审核</strong><span>{interruptText(item.value)}</span></div><span className={`interrupt-resolved ${item.decision === 'approved' ? 'approved' : item.decision === 'rejected' ? 'rejected' : ''}`}>{item.decision === 'approved' ? '已批准' : item.decision === 'rejected' ? '已拒绝' : '已提交决定'}</span></Card>
         return <QuestionCard key={item.id} value={item.value} message={item.message} resolved={item.resolved} busy={busy || message.status !== 'waiting'} onAnswer={answer => onResumeQuestion(index, item.id, answer)} />
       })}
     </div> }]} />}

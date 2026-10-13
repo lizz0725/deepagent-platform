@@ -196,6 +196,18 @@ async (page) => {
   await emit({ type: 'RUN_FINISHED', threadId: 'interrupt-regression', runId: 'approval-resume', outcome: { type: 'success' } }, 7)
   await close(7)
   await waitIdle()
+  await page.locator('.message-process > .ant-collapse-item > .ant-collapse-header').last().click()
+  const resolvedApproval = page.locator('.interrupt-record').last()
+  assert(await resolvedApproval.isVisible(), 'Resolved approval should remain visible in the process record')
+  assert(await resolvedApproval.getByText('人工审核', { exact: true }).isVisible(), 'Resolved approval should have a compact title')
+  const approvalStyles = await resolvedApproval.evaluate(el => ({
+    height: el.getBoundingClientRect().height,
+    background: getComputedStyle(el).backgroundColor,
+    border: getComputedStyle(el).borderTopColor,
+  }))
+  assert(approvalStyles.height <= 42, 'Resolved approval should fit a compact single-line status row')
+  assert(approvalStyles.background !== 'rgb(255, 253, 250)', 'Resolved approval should not use the old warm tinted background')
+  assert(approvalStyles.border !== 'rgb(234, 219, 189)', 'Resolved approval should use the neutral chat border color')
 
   const assistantAvatarsBeforeTimeline = await page.locator('.message.agent').count()
   await send('触发时间线问题', 9)

@@ -113,6 +113,38 @@ class PlatformRepository:
                     published_at TIMESTAMPTZ,
                     PRIMARY KEY (agent_id, version)
                 );
+                CREATE TABLE IF NOT EXISTS permission_groups (
+                    id UUID PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    enabled BOOLEAN NOT NULL DEFAULT true,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS user_permission_groups (
+                    user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+                    group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (user_id, group_id)
+                );
+                CREATE TABLE IF NOT EXISTS group_skills (
+                    group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
+                    skill_id UUID NOT NULL REFERENCES platform_skills(id) ON DELETE CASCADE,
+                    PRIMARY KEY (group_id, skill_id)
+                );
+                CREATE TABLE IF NOT EXISTS group_mcp_tools (
+                    group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
+                    mcp_id UUID NOT NULL REFERENCES platform_mcp_servers(id) ON DELETE CASCADE,
+                    tool_key TEXT NOT NULL,
+                    PRIMARY KEY (group_id, mcp_id, tool_key)
+                );
+                CREATE TABLE IF NOT EXISTS group_builtin_tools (
+                    group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
+                    tool_key TEXT NOT NULL,
+                    PRIMARY KEY (group_id, tool_key)
+                );
+                CREATE INDEX IF NOT EXISTS user_permission_groups_group_idx
+                    ON user_permission_groups(group_id, user_id);
                 CREATE INDEX IF NOT EXISTS platform_agents_status_idx
                     ON platform_agents(status, updated_at DESC);
                 """
@@ -757,6 +789,121 @@ class PlatformRepository:
         async with self.pool.connection() as conn:
             result = await conn.execute("SELECT id, name, path, description, trigger_text, version, content_hash, validation_status, enabled, updated_at FROM platform_skills ORDER BY updated_at DESC")
             return [self._skill_row(row) for row in await result.fetchall()]
+
+    async def list_app_users(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            result = await conn.execute(
+                "SELECT id, username FROM app_users ORDER BY username"
+            )
+            return [{"id": str(row[0]), "username": row[1]} for row in await result.fetchall()]
+
+    async def list_permission_groups(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            groups_result = await conn.execute(
+                "SELECT id, name, description, enabled, created_at, updated_at "
+                "FROM permission_groups ORDER BY name"
+            )
+            groups = await groups_result.fetchall()
+            items = []
+            for row in groups:
+                group_id = row[0]
+                users = await conn.execute(
+                    "SELECT user_id FROM user_permission_groups WHERE group_id=%s ORDER BY user_id",
+                    (group_id,),
+                )
+                skills = await conn.execute(
+                    "SELECT skill_id FROM group_skills WHERE group_id=%s ORDER BY skill_id",
+                    (group_id,),
+                )
+                mcp_tools = await conn.execute(
+                    "SELECT mcp_id, tool_key FROM group_mcp_tools WHERE group_id=%s ORDER BY mcp_id, tool_key",
+                    (group_id,),
+                )
+                builtin_tools = await conn.execute(
+                    "SELECT tool_key FROM group_builtin_tools WHERE group_id=%s ORDER BY tool_key",
+                    (group_id,),
+                )
+                items.append({
+                    "id": str(group_id), "name": row[1], "description": row[2],
+                    "enabled": row[3], "created_at": row[4], "updated_at": row[5],
+                    "user_ids": [str(item[0]) for item in await users.fetchall()],
+                    "skill_ids": [str(item[0]) for item in await skills.fetchall()],
+                    "mcp_tools": [{"mcp_id": str(item[0]), "tool_key": item[1]} for item in await mcp_tools.fetchall()],
+                    "builtin_tools": [item[0] for item in await builtin_tools.fetchall()],
+                })
+        return items
+
+    async def save_permission_group(
+        self, payload: dict[str, Any], group_id: str | None = None
+    ) -> dict[str, Any]:
+        target = UUID(group_id) if group_id else uuid4()
+        as_uuid = lambda value: value if isinstance(value, UUID) else UUID(str(value))
+        skill_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("skill_ids", [])))
+        user_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("user_ids", [])))
+        builtin_tools = list(dict.fromkeys(payload.get("builtin_tools", [])))
+        mcp_tools = list({
+            (as_uuid(item["mcp_id"]), item["tool_key"])
+            for item in payload.get("mcp_tools", [])
+            if item.get("mcp_id") and item.get("tool_key")
+        })
+        async with self.pool.connection() as conn:
+            if group_id:
+                existing = await conn.execute("SELECT 1 FROM permission_groups WHERE id=%s", (target,))
+                if not await existing.fetchone():
+                    raise KeyError("权限组不存在")
+            await conn.execute(
+                "INSERT INTO permission_groups (id,name,description,enabled) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, "
+                "enabled=EXCLUDED.enabled, updated_at=now()",
+                (target, payload["name"].strip(), payload.get("description", "").strip(), payload.get("enabled", True)),
+            )
+            for table in ("user_permission_groups", "group_skills", "group_mcp_tools", "group_builtin_tools"):
+                await conn.execute(f"DELETE FROM {table} WHERE group_id=%s", (target,))
+            for user_id in user_ids:
+                await conn.execute("INSERT INTO user_permission_groups(user_id,group_id) VALUES (%s,%s)", (user_id, target))
+            for skill_id in skill_ids:
+                await conn.execute("INSERT INTO group_skills(group_id,skill_id) VALUES (%s,%s)", (target, skill_id))
+            for mcp_id, tool_key in mcp_tools:
+                await conn.execute("INSERT INTO group_mcp_tools(group_id,mcp_id,tool_key) VALUES (%s,%s,%s)", (target, mcp_id, tool_key))
+            for tool_key in builtin_tools:
+                await conn.execute("INSERT INTO group_builtin_tools(group_id,tool_key) VALUES (%s,%s)", (target, tool_key))
+            await conn.commit()
+        groups = await self.list_permission_groups()
+        return next(item for item in groups if item["id"] == str(target))
+
+    async def delete_permission_group(self, group_id: str) -> None:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("DELETE FROM permission_groups WHERE id=%s", (group_id,))
+            if result.rowcount == 0:
+                raise KeyError("权限组不存在")
+            await conn.commit()
+
+    async def effective_permissions(self, user_id: str) -> dict[str, set[Any]]:
+        """Union enabled group grants, deduplicating every capability key."""
+        async with self.pool.connection() as conn:
+            skills = await conn.execute(
+                "SELECT DISTINCT gs.skill_id FROM group_skills gs "
+                "JOIN user_permission_groups ug ON ug.group_id=gs.group_id "
+                "JOIN permission_groups g ON g.id=gs.group_id "
+                "WHERE ug.user_id=%s AND g.enabled=true", (user_id,)
+            )
+            mcp_tools = await conn.execute(
+                "SELECT DISTINCT mt.mcp_id, mt.tool_key FROM group_mcp_tools mt "
+                "JOIN user_permission_groups ug ON ug.group_id=mt.group_id "
+                "JOIN permission_groups g ON g.id=mt.group_id "
+                "WHERE ug.user_id=%s AND g.enabled=true", (user_id,)
+            )
+            builtin_tools = await conn.execute(
+                "SELECT DISTINCT bt.tool_key FROM group_builtin_tools bt "
+                "JOIN user_permission_groups ug ON ug.group_id=bt.group_id "
+                "JOIN permission_groups g ON g.id=bt.group_id "
+                "WHERE ug.user_id=%s AND g.enabled=true", (user_id,)
+            )
+            return {
+                "skill_ids": {str(row[0]) for row in await skills.fetchall()},
+                "mcp_tools": {(str(row[0]), row[1]) for row in await mcp_tools.fetchall()},
+                "builtin_tools": {row[0] for row in await builtin_tools.fetchall()},
+            }
 
     async def get_skill(self, skill_id: str) -> dict[str, Any] | None:
         async with self.pool.connection() as conn:

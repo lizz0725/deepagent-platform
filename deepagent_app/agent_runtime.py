@@ -17,6 +17,7 @@ from deepagents.middleware.summarization import ContextSize, SummarizationMiddle
 from langgraph.checkpoint.base import BaseCheckpointSaver
 from langgraph.store.base import BaseStore
 from langchain.agents.middleware import AgentMiddleware
+from langchain_core.messages import ToolMessage
 
 from .agent_tools import (
     Context,
@@ -32,7 +33,7 @@ from .agent_tools import (
 )
 from .model_factory import build_chat_model
 from .mcp_registry import discover_many
-from .platform_config import AgentConfig, ToolPolicy, runtime_summary_config
+from .platform_config import BUILTIN_TOOL_KEYS, AgentConfig, ToolPolicy, runtime_summary_config
 from .platform_repository import PlatformRepository
 from .read_only_backend import ReadOnlyBackend
 
@@ -73,6 +74,44 @@ class MessageTimestampMiddleware(AgentMiddleware):
 
     async def aafter_model(self, state, runtime):
         return self.after_model(state, runtime)
+
+
+class CapabilityAuthorizationMiddleware(AgentMiddleware):
+    """Hide unauthorized tools from the model and reject direct tool-call bypasses."""
+
+    def __init__(self, allowed_tools: set[str]) -> None:
+        self.allowed_tools = frozenset(allowed_tools)
+
+    def wrap_model_call(self, request, handler):
+        return handler(request.override(
+            tools=[tool for tool in (request.tools or []) if tool.name in self.allowed_tools]
+        ))
+
+    async def awrap_model_call(self, request, handler):
+        return await handler(request.override(
+            tools=[tool for tool in (request.tools or []) if tool.name in self.allowed_tools]
+        ))
+
+    def wrap_tool_call(self, request, handler):
+        return self._authorize(request, handler)
+
+    async def awrap_tool_call(self, request, handler):
+        if request.tool_call["name"] in self.allowed_tools:
+            return await handler(request)
+        return ToolMessage(
+            content="当前用户没有此工具的权限，请联系管理员调整权限组。",
+            tool_call_id=request.tool_call["id"],
+            status="error",
+        )
+
+    def _authorize(self, request, handler):
+        if request.tool_call["name"] in self.allowed_tools:
+            return handler(request)
+        return ToolMessage(
+            content="当前用户没有此工具的权限，请联系管理员调整权限组。",
+            tool_call_id=request.tool_call["id"],
+            status="error",
+        )
 
 
 class AgentRuntimeManager:
@@ -185,11 +224,14 @@ class AgentRuntimeManager:
         record: dict[str, Any],
         *,
         user_id: str,
+        authorized_skill_ids: set[str] | None = None,
     ) -> tuple[list[str], ReadOnlyBackend]:
         """Stage only this Agent's enabled Skills in a private read-only mount."""
         mounted: list[tuple[str, list[tuple[str, str, str]]]] = []
         used_names: set[str] = set()
         for skill_id in config.skill_ids:
+            if authorized_skill_ids is not None and skill_id not in authorized_skill_ids:
+                continue
             skill = await self.repository.get_skill(skill_id)
             if not skill or not skill["enabled"] or skill["validation_status"] != "valid":
                 continue
@@ -243,17 +285,27 @@ class AgentRuntimeManager:
         user_id: str,
     ) -> AgentHandle:
         config = AgentConfig.model_validate(record["config"] | {"id": record["id"]})
+        entitlements = await self.repository.effective_permissions(user_id)
         model_record = await self.repository.get_model(config.model_id)
         if not model_record or not model_record["enabled"]:
             raise RuntimeError("智能体引用的模型不存在或已禁用")
         mcp_records = []
+        allowed_mcp_tools: dict[str, set[str]] = {}
         for mcp_id in config.mcp_ids:
+            allowed_names = {
+                tool_key for granted_mcp_id, tool_key in entitlements["mcp_tools"]
+                if granted_mcp_id == mcp_id
+            }
+            if not allowed_names:
+                continue
             mcp = await self.repository.get_mcp(mcp_id)
             if mcp and mcp["enabled"]:
                 mcp_records.append(mcp)
-        mcp_tools, health = await discover_many(mcp_records)
+                allowed_mcp_tools[mcp_id] = allowed_names
+        mcp_tools, health = await discover_many(mcp_records, allowed_tools=allowed_mcp_tools)
         skill_paths, skills_backend = await self._mount_enabled_skills(
-            config, record, user_id=user_id
+            config, record, user_id=user_id,
+            authorized_skill_ids=entitlements["skill_ids"],
         )
 
         # Web agents always use a real filesystem backend rooted in the
@@ -271,6 +323,14 @@ class AgentRuntimeManager:
         )
         model = build_chat_model(model_record)
         policies = {name: (value if isinstance(value, ToolPolicy) else ToolPolicy.model_validate(value)) for name, value in config.tool_policies.items()}
+        agent_enabled = lambda name: policies.get(name, ToolPolicy()).mode != "disabled"
+        # Tool-call authorization uses names (the runtime protocol does not
+        # retain a source identifier). Reserve built-in names so an MCP tool
+        # cannot inherit a built-in grant—or shadow a built-in implementation.
+        mcp_tools = [
+            tool for tool in mcp_tools
+            if tool.name not in BUILTIN_TOOL_KEYS and agent_enabled(tool.name)
+        ]
         interrupt_on: dict[str, Any] = {}
         for name, policy in policies.items():
             interrupt_config = policy.interrupt_config()
@@ -278,7 +338,16 @@ class AgentRuntimeManager:
                 interrupt_on[name] = interrupt_config
 
         summary_config = runtime_summary_config(config.summary)
-        middleware = [ThinkingModeMiddleware(), MessageTimestampMiddleware()]
+        authorized_builtin_tools = {
+            name for name in entitlements["builtin_tools"] & BUILTIN_TOOL_KEYS
+            if agent_enabled(name)
+        }
+        allowed_tools = authorized_builtin_tools | {tool.name for tool in mcp_tools}
+        middleware = [
+            CapabilityAuthorizationMiddleware(allowed_tools),
+            ThinkingModeMiddleware(),
+            MessageTimestampMiddleware(),
+        ]
         if summary_config.get("enabled", True):
             summary_kwargs: dict[str, Any] = {
                 "model": model,
@@ -313,7 +382,15 @@ class AgentRuntimeManager:
         agent = create_deep_agent(
             name=config.name,
             model=model,
-            tools=[ask_user, render_ui, project_status, add_numbers, move_file, *mcp_tools],
+            tools=[
+                tool for key, tool in {
+                    "ask_user": ask_user,
+                    "render_ui": render_ui,
+                    "project_status": project_status,
+                    "add_numbers": add_numbers,
+                    "move_file": move_file,
+                }.items() if key in authorized_builtin_tools and agent_enabled(key)
+            ] + mcp_tools,
             system_prompt=system_prompt,
             backend=backend,
             subagents=subagents,

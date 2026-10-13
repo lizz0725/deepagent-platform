@@ -452,3 +452,13 @@
 .interrupt-card.ant-card > .ant-card-body::before,
 .interrupt-card.ant-card > .ant-card-body::after { display: none; }
 
+.permission-tool-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px 16px; }
+.permission-tool-list .ant-checkbox-wrapper { align-items: flex-start; color: #526174; line-height: 1.5; }
+.permission-tool-list .ant-checkbox { margin-top: 3px; }
+.permission-tool-list code { margin-left: 4px; color: #667085; font-size: 11px; }
+.permission-tool-list .muted { margin-left: 5px; font-size: 11px; }
+.permission-mcp-section { padding: 13px 0; border-top: 1px solid #e8ecf3; }
+.permission-mcp-section:first-of-type { border-top: 0; }
+.permission-mcp-section h3 { margin-bottom: 11px; color: #344054; font-size: 13px; }
+.permission-mcp-section > .muted { font-size: 12px; }
+

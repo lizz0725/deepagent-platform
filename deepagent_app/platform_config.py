@@ -260,6 +260,25 @@ class AgentWriteRequest(BaseModel):
         )
 
 
+BUILTIN_TOOL_CATALOG = (
+    {"key": "ls", "label": "列出目录"},
+    {"key": "read_file", "label": "读取文件"},
+    {"key": "write_file", "label": "写入文件"},
+    {"key": "edit_file", "label": "编辑文件"},
+    {"key": "delete", "label": "删除文件"},
+    {"key": "glob", "label": "文件名搜索"},
+    {"key": "grep", "label": "内容搜索"},
+    {"key": "execute", "label": "执行命令"},
+    {"key": "task", "label": "调用子智能体"},
+    {"key": "ask_user", "label": "向用户提问"},
+    {"key": "render_ui", "label": "渲染动态卡片"},
+    {"key": "project_status", "label": "查看项目状态"},
+    {"key": "add_numbers", "label": "两数相加"},
+    {"key": "move_file", "label": "移动文件"},
+)
+BUILTIN_TOOL_KEYS = frozenset(item["key"] for item in BUILTIN_TOOL_CATALOG)
+
+
 def public_agent(record: dict[str, Any]) -> dict[str, Any]:
     """Return a safe list/detail representation without secrets."""
     config = record.get("config") or {}

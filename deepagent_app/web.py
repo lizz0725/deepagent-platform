@@ -27,13 +27,13 @@ from langgraph.errors import GraphRecursionError
 from langgraph.store.postgres import AsyncPostgresStore
 from langgraph.types import Command
 from psycopg_pool import AsyncConnectionPool
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .agent_runtime import AgentRuntimeManager
 from .agent_tools import Context
 from .model_factory import PROVIDER_CATALOG, list_provider_models, query_balance, test_model
 from .mcp_registry import check_and_persist_mcp
-from .platform_config import AgentWriteRequest, public_agent
+from .platform_config import BUILTIN_TOOL_CATALOG, BUILTIN_TOOL_KEYS, AgentWriteRequest, public_agent
 from .platform_repository import PlatformRepository
 
 load_dotenv()
@@ -134,6 +134,41 @@ class SkillConfigRequest(BaseModel):
     version: str = "1.0.0"
     content: str | None = None
     enabled: bool = True
+
+
+class McpToolGrant(BaseModel):
+    mcp_id: UUID
+    tool_key: str = Field(min_length=1, max_length=200)
+
+
+class PermissionGroupWriteRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    enabled: bool = True
+    user_ids: list[UUID] = Field(default_factory=list)
+    skill_ids: list[UUID] = Field(default_factory=list)
+    mcp_tools: list[McpToolGrant] = Field(default_factory=list)
+    builtin_tools: list[str] = Field(default_factory=list)
+
+    @field_validator("name")
+    @classmethod
+    def nonblank_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("权限组名称不能为空")
+        return value.strip()
+
+    @field_validator("builtin_tools")
+    @classmethod
+    def known_builtin_tools(cls, values: list[str]) -> list[str]:
+        unknown = set(values) - BUILTIN_TOOL_KEYS
+        if unknown:
+            raise ValueError(f"未知内置工具：{', '.join(sorted(unknown))}")
+        return list(dict.fromkeys(values))
+
+    @field_validator("user_ids", "skill_ids")
+    @classmethod
+    def unique_ids(cls, values: list[UUID]) -> list[UUID]:
+        return list(dict.fromkeys(values))
 
 
 def _password_hash(password: str, salt: bytes | None = None) -> str:
@@ -499,6 +534,61 @@ async def discover_admin_mcp(mcp_id: str, admin=Depends(_current_admin)):
 @app.get("/api/admin/skills")
 async def admin_skills(admin=Depends(_current_admin)):
     return {"items": await app.state.runtime.repository.list_skills()}
+
+
+@app.get("/api/admin/users")
+async def admin_users(admin=Depends(_current_admin)):
+    return {"items": await app.state.runtime.repository.list_app_users()}
+
+
+@app.get("/api/admin/permission-groups")
+async def admin_permission_groups(admin=Depends(_current_admin)):
+    repository = app.state.runtime.repository
+    return {
+        "items": await repository.list_permission_groups(),
+        "users": await repository.list_app_users(),
+        "skills": await repository.list_skills(),
+        "mcps": await repository.list_mcps(),
+        "builtin_tools": list(BUILTIN_TOOL_CATALOG),
+    }
+
+
+@app.post("/api/admin/permission-groups")
+async def create_admin_permission_group(request: PermissionGroupWriteRequest, admin=Depends(_current_admin)):
+    try:
+        result = await app.state.runtime.repository.save_permission_group(request.model_dump())
+        app.state.runtime.agents.invalidate_all()
+        return result
+    except Exception as exc:
+        from psycopg import IntegrityError
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(status_code=409, detail="权限组名称或关联资源无效/重复") from exc
+        raise
+
+
+@app.put("/api/admin/permission-groups/{group_id}")
+async def update_admin_permission_group(group_id: UUID, request: PermissionGroupWriteRequest, admin=Depends(_current_admin)):
+    try:
+        result = await app.state.runtime.repository.save_permission_group(request.model_dump(), str(group_id))
+        app.state.runtime.agents.invalidate_all()
+        return result
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        from psycopg import IntegrityError
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(status_code=409, detail="权限组名称或关联资源无效/重复") from exc
+        raise
+
+
+@app.delete("/api/admin/permission-groups/{group_id}")
+async def delete_admin_permission_group(group_id: UUID, admin=Depends(_current_admin)):
+    try:
+        await app.state.runtime.repository.delete_permission_group(str(group_id))
+        app.state.runtime.agents.invalidate_all()
+        return {"ok": True}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 def _safe_skill_path(name: str) -> Path:

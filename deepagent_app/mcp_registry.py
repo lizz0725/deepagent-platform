@@ -49,7 +49,11 @@ async def discover_mcp(record: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "name": config.name, "tools": tool_items, "count": len(tool_items)}
 
 
-async def discover_many(records: list[dict[str, Any]]) -> tuple[list[Any], dict[str, Any]]:
+async def discover_many(
+    records: list[dict[str, Any]],
+    *,
+    allowed_tools: dict[str, set[str]] | None = None,
+) -> tuple[list[Any], dict[str, Any]]:
     all_tools: list[Any] = []
     health: dict[str, Any] = {}
     for record in records:
@@ -57,7 +61,12 @@ async def discover_many(records: list[dict[str, Any]]) -> tuple[list[Any], dict[
             async with MCPAdapter(mcp_target(record)) as adapter:
                 tools = await adapter.list_tools()
             enabled_tools = record.get("tools") or {}
-            selected = [tool for tool in tools if enabled_tools.get(tool.name, True)]
+            allowed_for_server = (allowed_tools or {}).get(str(record["id"]), set())
+            selected = [
+                tool for tool in tools
+                if enabled_tools.get(tool.name, True)
+                and (allowed_tools is None or tool.name in allowed_for_server)
+            ]
             all_tools.extend(selected)
             health[record["id"]] = {"ok": True, "count": len(selected)}
         except Exception as exc:  # a single server must not hide healthy servers

@@ -101,9 +101,9 @@ async (page) => {
     background: getComputedStyle(element).backgroundColor,
     fontSize: getComputedStyle(element).fontSize,
     borderRadius: getComputedStyle(element).borderRadius,
-    arrowBackground: getComputedStyle(element.parentElement.querySelector('.ant-tooltip-arrow'), '::before').backgroundColor
+    hasArrow: Boolean(element.parentElement.querySelector('.ant-tooltip-arrow'))
   }))
-  assert(tooltipStyle.background === 'rgb(255, 255, 255)' && tooltipStyle.fontSize === '12px' && tooltipStyle.borderRadius === '8px' && tooltipStyle.arrowBackground === 'rgb(255, 255, 255)', 'Conversation time tooltip is not using the subtle sidebar style: ' + JSON.stringify(tooltipStyle))
+  assert(tooltipStyle.background === 'rgb(255, 255, 255)' && tooltipStyle.fontSize === '12px' && tooltipStyle.borderRadius === '8px' && !tooltipStyle.hasArrow, 'Conversation time tooltip is not using the subtle sidebar style: ' + JSON.stringify(tooltipStyle))
   await page.getByRole('button', { name: /输入框回归/ }).click()
   await page.evaluate(() => {
     const originalFetch = window.fetch

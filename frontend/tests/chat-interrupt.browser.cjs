@@ -187,6 +187,7 @@ async (page) => {
   await close(7)
   await waitIdle()
 
+  const assistantAvatarsBeforeTimeline = await page.locator('.message.agent').count()
   await send('触发时间线问题', 9)
   await emitMany([
     { type: 'TEXT_MESSAGE_START', messageId: 'timeline-before-question', role: 'assistant' },
@@ -280,7 +281,7 @@ async (page) => {
     const firstCard = byText('.question-card', '想聊哪一类？')
     const continuationMessage = byText('.message.agent', '已记录你的选择')
     const continuationText = byText('.message-text', '已记录你的选择')
-    const toolCard = byText('.tool-call-card', 'ls')
+    const toolCard = byText('.tool-call-row', 'ls')
     const secondCard = byText('.question-card', '还要不要继续？')
     return {
       firstCardFound: Boolean(firstCard),
@@ -292,7 +293,7 @@ async (page) => {
       continuationInNewMessage: Boolean(continuationMessage && continuationMessage !== firstMessage),
       firstCardBeforeTool: before(firstCard, toolCard),
       firstCardBeforeContinuation: before(firstCard, continuationText),
-      continuationBeforeSecondCard: before(continuationText, secondCard),
+      secondCardBeforeContinuation: before(secondCard, continuationText),
       firstCardBeforeSecondCard: before(firstCard, secondCard),
       cardsWithTimelineQuestions: [...document.querySelectorAll('.question-card')].filter((element) => element.textContent?.includes('想聊哪一类？') || element.textContent?.includes('还要不要继续？')).length,
     }
@@ -302,23 +303,24 @@ async (page) => {
   assert(timeline.toolCardFound, 'Timeline resumed tool call did not render')
   assert(timeline.continuationTextFound, 'Timeline resumed assistant text did not render')
   assert(timeline.firstCardInOriginalMessage, 'Timeline first question card moved out of its original message')
-  assert(!timeline.continuationInOriginalMessage, 'Timeline continuation text was appended to the original interrupted message')
-  assert(timeline.continuationInNewMessage, 'Timeline continuation text did not render in a separate message')
+  assert(timeline.continuationInOriginalMessage, 'Timeline continuation text should stay in the original assistant turn')
+  assert(!timeline.continuationInNewMessage, 'Timeline continuation text created a duplicate assistant turn')
+  assert(await page.locator('.message.agent').count() === assistantAvatarsBeforeTimeline + 1, 'Resuming a run created duplicate assistant avatars')
   assert(timeline.firstCardBeforeTool, 'Timeline first question card should stay above resumed tool calls')
   assert(timeline.firstCardBeforeContinuation, 'Timeline first question card should stay above resumed text')
-  assert(timeline.continuationBeforeSecondCard, 'Timeline second question card should appear after resumed text')
+  assert(timeline.secondCardBeforeContinuation, 'Grouped process records should remain above the assistant conclusion')
   assert(timeline.firstCardBeforeSecondCard, 'Timeline question cards rendered out of order')
   assert(timeline.cardsWithTimelineQuestions === 2, 'Timeline should preserve both question cards')
-  const compactTool = page.locator('.compact-tool-card').filter({ has: page.locator('strong', { hasText: /^ls$/ }) }).last()
-  assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active') && el.getBoundingClientRect().height <= 36 && el.getBoundingClientRect().bottom - el.querySelector(':scope > .ant-collapse-item > .ant-collapse-header').getBoundingClientRect().bottom <= 7), 'Collapsed tool card has excess height or blank space below its header')
+  const compactTool = page.locator('.tool-call-row').filter({ has: page.locator('strong', { hasText: /^ls$/ }) }).last()
+  assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active') && el.getBoundingClientRect().height <= 32), 'Collapsed tool row has excess height')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
   await compactTool.getByText('调用参数', { exact: true }).click()
   assert(await compactTool.locator('pre').first().isVisible(), 'Expanded tool parameters are not visible')
   await compactTool.getByText('查看结果', { exact: true }).click()
   assert(await compactTool.locator('pre').last().isVisible(), 'Expanded tool result is not visible')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
-  assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), 'Tool card did not collapse again')
-  const globCard = page.locator('.compact-tool-card').filter({ has: page.locator('strong', { hasText: /^glob$/ }) }).last()
+  assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), 'Tool row did not collapse again')
+  const globCard = page.locator('.tool-call-row').filter({ has: page.locator('strong', { hasText: /^glob$/ }) }).last()
   await globCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
   assert(await globCard.evaluate(el => getComputedStyle(el.querySelector('.tool-call-details')).rowGap === '3px'), 'Expanded glob details remain too widely spaced')
   for (const [selector, expectedText] of [['.file-read-card', '第一行内容'], ['.file-diff-card', '写入后的内容']]) {

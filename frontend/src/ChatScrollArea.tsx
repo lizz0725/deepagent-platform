@@ -24,6 +24,7 @@ export function ChatScrollArea({ children, sessionKey, turns = [] }: ChatScrollA
   const content = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   const lastTop = useRef(0)
+  const followFrame = useRef<number | null>(null)
   const turnsRef = useRef(turns)
   const [activeTurn, setActiveTurn] = useState<number | null>(turns[0]?.index ?? null)
   turnsRef.current = turns
@@ -61,6 +62,20 @@ export function ChatScrollArea({ children, sessionKey, turns = [] }: ChatScrollA
   }
 
   const followLatest = () => {
+    if (followFrame.current !== null) cancelAnimationFrame(followFrame.current)
+    followFrame.current = requestAnimationFrame(() => {
+      followFrame.current = null
+      if (!following.current) return
+      const element = viewport.current
+      if (!element) return
+      const nextTop = Math.max(0, element.scrollHeight - element.clientHeight)
+      if (Math.abs(element.scrollTop - nextTop) > 2) element.scrollTop = nextTop
+      lastTop.current = element.scrollTop
+      updateActiveTurn()
+    })
+  }
+
+  const followLatestImmediately = () => {
     const element = viewport.current
     if (!element || !following.current) return
     element.scrollTop = element.scrollHeight
@@ -88,9 +103,19 @@ export function ChatScrollArea({ children, sessionKey, turns = [] }: ChatScrollA
       lastTop.current = element.scrollTop
       updateActiveTurn()
     }
-    // ResizeObserver runs before paint. Correct the scroll position here rather
-    // than in the next animation frame, which would expose each diagram's
-    // height change for one frame before jumping back to the bottom.
+    const onWheel = (event: WheelEvent) => {
+      // Record upward intent before ResizeObserver/MutationObserver can react
+      // to the next streamed token and pull the viewport back to the bottom.
+      if (event.deltaY < 0 && element.scrollTop > 0) following.current = false
+    }
+    let lastTouchY: number | null = null
+    const onTouchStart = (event: TouchEvent) => { lastTouchY = event.touches[0]?.clientY ?? null }
+    const onTouchMove = (event: TouchEvent) => {
+      const nextY = event.touches[0]?.clientY
+      if (lastTouchY !== null && nextY !== undefined && nextY > lastTouchY) following.current = false
+      lastTouchY = nextY ?? null
+    }
+    const onTouchEnd = () => { lastTouchY = null }
     const observer = new ResizeObserver(() => {
       syncUserMessageMarkers()
       followLatest()
@@ -106,10 +131,19 @@ export function ChatScrollArea({ children, sessionKey, turns = [] }: ChatScrollA
       updateActiveTurn()
     })
     mutations.observe(content.current!, { childList: true, subtree: true, characterData: true })
+    element.addEventListener('wheel', onWheel, { passive: true })
+    element.addEventListener('touchstart', onTouchStart, { passive: true })
+    element.addEventListener('touchmove', onTouchMove, { passive: true })
+    element.addEventListener('touchend', onTouchEnd, { passive: true })
     element.addEventListener('scroll', onScroll, { passive: true })
     return () => {
+      if (followFrame.current !== null) cancelAnimationFrame(followFrame.current)
       observer.disconnect()
       mutations.disconnect()
+      element.removeEventListener('wheel', onWheel)
+      element.removeEventListener('touchstart', onTouchStart)
+      element.removeEventListener('touchmove', onTouchMove)
+      element.removeEventListener('touchend', onTouchEnd)
       element.removeEventListener('scroll', onScroll)
     }
   }, [])
@@ -123,7 +157,7 @@ export function ChatScrollArea({ children, sessionKey, turns = [] }: ChatScrollA
     const element = viewport.current
     if (element) { element.scrollTop = element.scrollHeight; lastTop.current = element.scrollTop }
     syncUserMessageMarkers()
-    followLatest()
+    followLatestImmediately()
     updateActiveTurn()
   }, [sessionKey])
   useLayoutEffect(() => {

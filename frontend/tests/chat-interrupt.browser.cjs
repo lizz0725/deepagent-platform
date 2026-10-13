@@ -161,6 +161,11 @@ async (page) => {
   await waitIdle()
 
   await send('触发工具审批', 7)
+  await emitMany([
+    { type: 'TOOL_CALL_START', toolCallId: 'approval-tool', toolCallName: 'delete_file' },
+    { type: 'TOOL_CALL_ARGS', toolCallId: 'approval-tool', delta: '{"file_path":"x.md"}' },
+    { type: 'TOOL_CALL_END', toolCallId: 'approval-tool' },
+  ], 6)
   await emit({
     type: 'RUN_FINISHED',
     threadId: 'interrupt-regression',
@@ -175,7 +180,12 @@ async (page) => {
     },
   }, 6)
   await close(6)
-  await page.getByText('需要人工审核', { exact: true }).waitFor()
+  await page.getByText('需要你审核', { exact: true }).waitFor()
+  const approvalCard = page.locator('.interrupt-action-required')
+  assert(await approvalCard.isVisible(), 'Pending approval should be visible outside the collapsible process record')
+  assert(await page.locator('.message.agent').last().locator('.tool-call-row').count() === 1, 'A tool call should render once inside the process record')
+  await page.locator('.message-process > .ant-collapse-item > .ant-collapse-header').last().click()
+  assert(await approvalCard.isVisible(), 'Collapsing process details hid the pending approval request')
   assert(await page.getByRole('button', { name: '拒绝', exact: true }).count() === 1, 'Approval interrupt did not render reject action')
   assert(await page.getByRole('button', { name: '批准', exact: true }).count() === 1, 'Approval interrupt did not render approve action')
   await page.getByRole('button', { name: '批准', exact: true }).click()
@@ -338,10 +348,37 @@ async (page) => {
   await page.waitForFunction(() => window.interruptRequests.length === 11)
   request = await lastRequest()
   assert(request.resume?.[0]?.interruptId === 'timeline-question-two-id', 'Timeline second resume used the wrong interrupt id')
+  await emitMany([
+    { type: 'TEXT_MESSAGE_START', messageId: 'scroll-stream', role: 'assistant' },
+    { type: 'TEXT_MESSAGE_CONTENT', messageId: 'scroll-stream', delta: `${'流式内容第一段，用于验证用户可以在生成期间自由滚动。\n'.repeat(30)}` },
+  ], 10)
+  await page.getByText('流式内容第一段', { exact: false }).last().waitFor()
+  const scrollBeforeStreamUpdate = await page.locator('.message-stack').evaluate(el => {
+    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 260)
+    el.dispatchEvent(new Event('scroll', { bubbles: true }))
+    el.dispatchEvent(new WheelEvent('wheel', { deltaY: -120, bubbles: true }))
+    return el.scrollTop
+  })
+  await emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'scroll-stream', delta: `${'流式内容继续增长，但视口应保持在用户选定的位置。\n'.repeat(8)}` }, 10)
+  await page.waitForTimeout(120)
+  const scrollAfterStreamUpdate = await page.locator('.message-stack').evaluate(el => el.scrollTop)
+  assert(Math.abs(scrollAfterStreamUpdate - scrollBeforeStreamUpdate) < 3, 'Streaming content forced the chat viewport back to the bottom after the user scrolled up')
+  const scrolledDown = await page.locator('.message-stack').evaluate(el => {
+    const before = el.scrollTop
+    el.scrollTop = Math.min(el.scrollHeight - el.clientHeight, before + 180)
+    el.dispatchEvent(new Event('scroll', { bubbles: true }))
+    return el.scrollTop > before
+  })
+  assert(scrolledDown, 'The user could not scroll down during streaming')
+  await page.locator('.message-stack').evaluate(el => { el.scrollTop = el.scrollHeight; el.dispatchEvent(new Event('scroll', { bubbles: true })) })
+  await emit({ type: 'TEXT_MESSAGE_CONTENT', messageId: 'scroll-stream', delta: '回到最新内容后，自动跟随应恢复。' }, 10)
+  await page.waitForTimeout(120)
+  const bottomGapAfterResume = await page.locator('.message-stack').evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop)
+  assert(bottomGapAfterResume < 3, 'Auto-follow did not resume after the user returned to the bottom')
   await emit({ type: 'RUN_FINISHED', threadId: 'interrupt-regression', runId: 'timeline-question-two-resume', outcome: { type: 'success' } }, 10)
   await close(10)
   await waitIdle()
 
   if (errors.length) throw new Error(errors.join('\n'))
-  return { passed: true, checks: ['question options render as Radio without approval actions', 'single-choice selected payload', 'multiple-choice selected array payload', 'custom answer payload', 'approval still renders approve/reject and decisions protocol', 'answered question cards stay anchored before resumed tools/text and later question cards'], screenshot: 'output/question-timeline.png' }
+  return { passed: true, checks: ['question options render as Radio without approval actions', 'single-choice selected payload', 'multiple-choice selected array payload', 'custom answer payload', 'pending approval stays visible and actionable outside collapsed process details', 'tool calls render once inside the process record', 'resuming keeps one assistant avatar', 'streaming growth respects manual scroll position'], screenshot: 'output/question-timeline.png' }
 }

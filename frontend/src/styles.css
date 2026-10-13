@@ -69,6 +69,9 @@
 .activity-reasoning .markdown-content { line-height: 1.55; }
 .message-process-content .interrupt-card { width: fit-content; max-width: min(100%, 520px); margin: 5px 0; padding: 8px 9px; }
 .message-process-content .interrupt-card.ant-card > .ant-card-body { gap: 6px; }
+.interrupt-action-required { width: fit-content; max-width: min(100%, 620px); margin: 4px 0 9px; padding: 10px 11px; border-left: 3px solid #c7a66b; }
+.interrupt-action-required .interrupt-actions { margin-top: 2px; }
+.interrupt-action-required .interrupt-waiting-hint { color: #8a7652; font-size: 11px; }
 .tool-call-card { display: grid; gap: 8px; margin: 0 0 10px; padding: 10px 11px; color: #c7d6ea; background: #101e32; border: 1px solid #2a4263; border-radius: 9px; }
 .tool-call-card.running { border-color: #7968dc; box-shadow: 0 0 0 1px #7968dc22; }
 .tool-call-row { display: block; margin: 2px 0; color: #667085; background: transparent; border: 0; border-radius: 0; }

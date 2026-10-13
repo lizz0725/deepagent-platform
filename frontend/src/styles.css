@@ -169,10 +169,12 @@
 .structured-card pre { max-height: 220px; overflow: auto; margin: 0; padding: 9px; color: #526174; background: #f7f9fc; border: 1px solid #e2e7ef; border-radius: 7px; font-family: "DM Mono", monospace; font-size: 10px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 .structured-card p { margin: 0; color: #667085; font-size: 11px; line-height: 1.6; }
 .file-diff-card { border-color: #cbd3f6; }
-.diff-preview { display: grid; gap: 5px; }
-.diff-preview pre { max-height: 120px; }
-.diff-preview .diff-removed { color: #a33b4a; background: #fff5f5; border-color: #f0d5da; }
-.diff-preview .diff-added { color: #217653; background: #f2fbf6; border-color: #cdebdc; }
+.diff-preview { display: grid; gap: 3px; }
+.diff-line { display: grid; grid-template-columns: 10px minmax(0, 1fr); align-items: start; gap: 5px; min-width: 0; padding: 3px 7px; border: 1px solid; border-radius: 6px; }
+.diff-line pre { max-height: 120px; overflow: auto; margin: 0; padding: 0; font-family: "DM Mono", monospace; font-size: 10px; line-height: 1.4; white-space: pre-wrap; overflow-wrap: anywhere; }
+.diff-marker { padding-top: 1px; font-family: "DM Mono", monospace; font-size: 9px; line-height: 1.4; text-align: center; }
+.diff-line.diff-removed { color: #a33b4a; background: #fff5f5; border-color: #f0d5da; }
+.diff-line.diff-added { color: #217653; background: #f2fbf6; border-color: #cdebdc; }
 .progress-track { height: 5px; overflow: hidden; background: #e8ebf3; border-radius: 99px; }
 .progress-track span { display: block; height: 100%; background: linear-gradient(90deg, #5967d8, #54abc9); border-radius: inherit; transition: width .25s ease; }
 .error-card { border-color: #efc2c7; background: #fff8f8; }
@@ -442,8 +444,7 @@
 .structured-tool-title .structured-card-path { max-width: min(60vw, 520px); font-size: 10px; }
 .structured-tool-content { padding: 1px 0 5px 26px; }
 .structured-tool-content > pre { max-height: 220px; overflow: auto; margin: 0; padding: 8px 9px; color: #526174; background: #f7f9fc; border: 1px solid #e2e7ef; border-radius: 7px; font-family: "DM Mono", monospace; font-size: 10px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
-.structured-tool-collapse.file-diff-card .diff-preview { gap: 4px; }
-.structured-tool-collapse.file-diff-card .diff-preview pre { max-height: 120px; }
+.structured-tool-collapse.file-diff-card .diff-preview { gap: 3px; }
 .interrupt-card.ant-card > .ant-card-body { display: grid; gap: 8px; }
 .structured-card.ant-card > .ant-card-body::before,
 .structured-card.ant-card > .ant-card-body::after,

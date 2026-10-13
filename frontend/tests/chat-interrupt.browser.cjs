@@ -358,6 +358,16 @@ async (page) => {
     assert(await fileCard.locator('.structured-card-status').evaluate(el => !el.classList.contains('ant-tag')), `${selector} completion status should be plain text without a dark badge background`)
     await fileCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
     assert(await fileCard.locator('pre').filter({ hasText: expectedText }).isVisible(), `${selector} content did not expand`)
+    if (selector === '.file-diff-card') {
+      const diffStyles = await fileCard.locator('.diff-line').first().evaluate(el => ({
+        markerSize: getComputedStyle(el.querySelector('.diff-marker')).fontSize,
+        linePadding: getComputedStyle(el).paddingTop,
+        rowGap: getComputedStyle(el.parentElement).rowGap,
+      }))
+      assert(diffStyles.markerSize === '9px', 'Diff +/- markers should use compact typography')
+      assert(diffStyles.linePadding === '3px', 'Diff lines should not have excessive vertical padding')
+      assert(diffStyles.rowGap === '3px', 'Removed and added diff lines should stay close together')
+    }
     await fileCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
     assert(await fileCard.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), `${selector} did not collapse again`)
   }

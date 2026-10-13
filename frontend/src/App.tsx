@@ -204,7 +204,7 @@ function FileDiffCard({ name, parameters, result, status }: { name: string; para
   const oldText = String(args.old_string ?? args.old_content ?? '')
   const newText = String(args.new_string ?? args.new_content ?? '')
   const path = String(args.file_path || args.path || '文件')
-  return <StructuredToolCollapse className="file-diff-card" title={name === 'write_file' ? '写入文件' : '修改文件'} path={path} status={status}>{oldText || newText ? <div className="diff-preview"><pre className="diff-removed">{oldText ? `- ${oldText}` : '（新增内容）'}</pre><pre className="diff-added">{newText ? `+ ${newText}` : '（删除内容）'}</pre></div> : result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredToolCollapse>
+  return <StructuredToolCollapse className="file-diff-card" title={name === 'write_file' ? '写入文件' : '修改文件'} path={path} status={status}>{oldText || newText ? <div className="diff-preview"><div className="diff-line diff-removed"><span className="diff-marker">−</span><pre>{oldText || '（新增内容）'}</pre></div><div className="diff-line diff-added"><span className="diff-marker">+</span><pre>{newText || '（删除内容）'}</pre></div></div> : result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredToolCollapse>
 }
 
 function ProgressCard({ name, status, parameters }: { name: string; status: string; parameters: unknown }) {

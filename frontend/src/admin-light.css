@@ -209,3 +209,17 @@
 .admin-light .stat-card.ant-card > .ant-card-body::after { display: none; }
 
 .admin-light .state-badge.published.ant-tag { color: #527562; background: #f0f5f2; border-color: #dce9e1; }
+.admin-light .agent-resource .resource-card-top { align-items: flex-start; margin-bottom: 17px; }
+.admin-light .agent-card-top-meta { display: flex; align-items: center; gap: 9px; }
+.admin-light .agent-version { color: #8a96aa; font-family: "DM Mono", monospace; font-size: 11px; }
+.admin-light .agent-resource p {
+  display: -webkit-box;
+  height: 42px;
+  min-height: 42px;
+  margin-top: 8px;
+  overflow: hidden;
+  line-height: 21px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.admin-light .agent-resource .card-meta { min-height: 18px; margin: 8px 0 13px; }

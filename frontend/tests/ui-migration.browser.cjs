@@ -6,7 +6,7 @@ async (page) => {
   const model = { id: 'model-test', provider: 'deepseek', model_name: 'deepseek-chat', display_name: '测试模型', base_url: 'https://api.example.test/v1', enabled: true, has_api_key: true, config: { temperature: 0.3, timeout: 120, custom_setting: 'preserve', models_url: 'https://api.example.test/models', balance_url: 'https://api.example.test/balance' } }
   const agent = { id: 'agent-test', name: '测试智能体', icon: '✦', description: '组件迁移测试', status: 'published', version: 7, model_id: model.id, config: { system_prompt: '保留提示词', backend: { type: 'project', virtual_mode: true }, summary: { enabled: true, trigger: [['tokens', 800000]], keep: ['messages', 20], trim_tokens_to_summarize: 4000 }, subagents: [], memory_paths: ['/memories/user'], mcp_ids: [], skill_ids: [] } }
   const mcp = { id: 'mcp-test', name: '测试工具', transport: 'http', endpoint: 'https://mcp.example.test', command: '', args: [], timeout_ms: 30000, headers: { 'X-Test': 'preserve' }, enabled: true, health_status: 'healthy', tools: {} }
-  const conversation = { thread_id: 'ui-test', title: '输入框回归', agent_id: agent.id, agent_version: 7 }
+  const conversation = { thread_id: 'ui-test', title: '输入框回归', agent_id: agent.id, agent_version: 7, updated_at: '2026-10-13T08:30:00+08:00' }
   await page.route('**/api/**', async route => {
     const request = route.request()
     const path = new URL(request.url()).pathname
@@ -93,6 +93,10 @@ async (page) => {
   payload = mutations.find(item => item.path === '/api/admin/mcps/mcp-test')?.body
   assert(payload?.transport === 'stdio' && payload.command === 'python' && JSON.stringify(payload.args) === '["server.py","--test"]' && payload.timeout_ms === 45000 && payload.headers['X-Test'] === 'preserve', 'MCP selection or fields changed the connection schema')
   await page.goto(origin + appPath)
+  await page.getByRole('button', { name: /输入框回归/ }).hover()
+  const conversationTimeTooltip = page.getByRole('tooltip')
+  await conversationTimeTooltip.waitFor()
+  assert((await conversationTimeTooltip.innerText()).includes('最近活动：'), 'Conversation hover does not show the session time')
   await page.getByRole('button', { name: /输入框回归/ }).click()
   await page.evaluate(() => {
     const originalFetch = window.fetch
@@ -125,5 +129,5 @@ async (page) => {
   await page.evaluate(() => window.uiStreamController.close())
   await page.screenshot({ path: '/Users/ray/dev/projects/deepagent-demo/output/antd-ui-chat-sender.png', fullPage: true })
   assert(errors.length === 0, 'Uncaught browser errors: ' + errors.join('; '))
-  return { passed: true, checks: ['model key/config preserved', 'provider select resets vendor endpoints', 'two-step delete blocks wrong name and cancels safely', 'agent fraction, checkbox, subagent JSON and version preserved', 'MCP stdio args and timeout preserved', 'IME Enter guarded', 'Shift+Enter newline', 'single Enter submission and stop'] }
+  return { passed: true, checks: ['model key/config preserved', 'provider select resets vendor endpoints', 'two-step delete blocks wrong name and cancels safely', 'agent fraction, checkbox, subagent JSON and version preserved', 'MCP stdio args and timeout preserved', 'conversation hover shows last activity time', 'IME Enter guarded', 'Shift+Enter newline', 'single Enter submission and stop'] }
 }

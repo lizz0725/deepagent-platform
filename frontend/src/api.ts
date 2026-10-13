@@ -1,5 +1,5 @@
 export type Agent = {
-  id: string; name: string; icon: string; description: string; status?: string; version?: number; model_id?: string; mcp_ids?: string[]; skill_ids?: string[]; updated_at?: string
+  id: string; name: string; icon: string; description: string; status?: string; version?: number; model_id?: string; mcp_ids?: string[]; skill_ids?: string[]; config?: { mcp_ids?: string[]; skill_ids?: string[]; [key: string]: unknown }; updated_at?: string
 }
 export type Model = { id: string; provider: string; model_name: string; display_name: string; base_url?: string; api_key_ref?: string; has_api_key?: boolean; config: Record<string, unknown>; enabled: boolean }
 export type Mcp = { id: string; name: string; transport: string; endpoint?: string; command?: string; args: string[]; timeout_ms: number; headers: Record<string,string>; tools: Record<string, unknown>; enabled: boolean; health_status: string; last_error?: string }

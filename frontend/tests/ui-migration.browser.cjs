@@ -4,7 +4,7 @@ async (page) => {
   page.on('pageerror', error => errors.push(error.message))
   const mutations = []
   const model = { id: 'model-test', provider: 'deepseek', model_name: 'deepseek-chat', display_name: '测试模型', base_url: 'https://api.example.test/v1', enabled: true, has_api_key: true, config: { temperature: 0.3, timeout: 120, custom_setting: 'preserve', models_url: 'https://api.example.test/models', balance_url: 'https://api.example.test/balance' } }
-  const agent = { id: 'agent-test', name: '测试智能体', icon: '✦', description: '组件迁移测试', status: 'published', version: 7, model_id: model.id, config: { system_prompt: '保留提示词', backend: { type: 'project', virtual_mode: true }, summary: { enabled: true, trigger: [['tokens', 800000]], keep: ['messages', 20], trim_tokens_to_summarize: 4000 }, subagents: [], memory_paths: ['/memories/user'], mcp_ids: [], skill_ids: [] } }
+  const agent = { id: 'agent-test', name: '测试智能体', icon: '✦', description: '组件迁移测试', status: 'published', version: 7, model_id: model.id, config: { system_prompt: '保留提示词', mcp_ids: ['mcp-test'], skill_ids: ['skill-one', 'skill-two'], backend: { type: 'project', virtual_mode: true }, summary: { enabled: true, trigger: [['tokens', 800000]], keep: ['messages', 20], trim_tokens_to_summarize: 4000 }, subagents: [], memory_paths: ['/memories/user'] } }
   const mcp = { id: 'mcp-test', name: '测试工具', transport: 'http', endpoint: 'https://mcp.example.test', command: '', args: [], timeout_ms: 30000, headers: { 'X-Test': 'preserve' }, enabled: true, health_status: 'healthy', tools: {} }
   const conversation = { thread_id: 'ui-test', title: '输入框回归', agent_id: agent.id, agent_version: 7, updated_at: '2026-10-13T08:30:00+08:00' }
   await page.route('**/api/**', async route => {
@@ -41,6 +41,13 @@ async (page) => {
     if (new URLSearchParams(location.search).has('ui-admin-test')) history.replaceState(null, '', '/admin')
   })
   await page.goto(origin + appPath + '?ui-admin-test=1')
+  await page.getByRole('menuitem', { name: '智能体配置', exact: true }).click()
+  const agentCard = page.locator('.agent-resource').filter({ hasText: '测试智能体' })
+  await agentCard.waitFor()
+  assert((await agentCard.innerText()).includes('1 MCP') && (await agentCard.innerText()).includes('2 Skill'), 'Agent resource counts did not read the saved config selections')
+  const publishedBadge = agentCard.locator('.state-badge.published')
+  const badgeStyle = await publishedBadge.evaluate(element => ({ background: getComputedStyle(element).backgroundColor, color: getComputedStyle(element).color }))
+  assert(badgeStyle.background === 'rgb(240, 245, 242)' && badgeStyle.color === 'rgb(82, 117, 98)', 'Published badge does not use the softened admin palette')
   await page.getByRole('menuitem', { name: '模型资源', exact: true }).click()
   await page.getByRole('button', { name: '详情与测试', exact: true }).click()
   await page.getByLabel('显示名称', { exact: true }).fill('测试模型修改')

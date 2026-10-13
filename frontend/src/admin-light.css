@@ -207,3 +207,5 @@
 .admin-light .stat-card.ant-card small { grid-column: 2; }
 .admin-light .stat-card.ant-card > .ant-card-body::before,
 .admin-light .stat-card.ant-card > .ant-card-body::after { display: none; }
+
+.admin-light .state-badge.published.ant-tag { color: #527562; background: #f0f5f2; border-color: #dce9e1; }

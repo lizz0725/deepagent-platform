@@ -1,5 +1,6 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Button, InputNumber, Modal, Slider } from 'antd'
+import { Disclosure } from './Disclosure'
 import { Maximize2, X } from 'lucide-react'
 import { chartOption, parseChart, validateMermaid, type ChartSpec } from './visualization-spec'
 import { CanvasZoomContext, ZoomableCanvas } from './ZoomableCanvas'
@@ -31,7 +32,7 @@ function ExpandVisualization({ children }: { children: ReactNode }) {
 }
 
 export function VisualizationFallback({ source, error }: { source: string; error?: string }) {
-  return <div className="visualization-fallback">{error && <p role="alert">图形暂时无法渲染：{error}</p>}<details><summary>查看原始内容</summary><pre>{source}</pre></details></div>
+  return <div className="visualization-fallback">{error && <p role="alert">图形暂时无法渲染：{error}</p>}<Disclosure label="查看原始内容"><pre>{source}</pre></Disclosure></div>
 }
 
 export function MermaidDiagram({ code, pending = false, expanded = false }: { code: string; pending?: boolean; expanded?: boolean }) {
@@ -58,11 +59,11 @@ export function MermaidDiagram({ code, pending = false, expanded = false }: { co
     return () => { active = false }
   }, [code, id, pending])
   if (pending) return <div className="visualization-pending" role="status">流程图生成中…</div>
-  return <figure className="visualization mermaid-visualization">{!expanded && !error && <ExpandVisualization><MermaidDiagram code={code} expanded /></ExpandVisualization>}<ZoomableCanvas><div ref={target} hidden={Boolean(error)} className="mermaid-canvas" role="img" aria-label="Mermaid 图形" /></ZoomableCanvas>{error ? <VisualizationFallback source={code} error={error} /> : <details><summary>查看图形定义</summary><pre>{code}</pre></details>}</figure>
+  return <figure className="visualization mermaid-visualization">{!expanded && !error && <ExpandVisualization><MermaidDiagram code={code} expanded /></ExpandVisualization>}<ZoomableCanvas><div ref={target} hidden={Boolean(error)} className="mermaid-canvas" role="img" aria-label="Mermaid 图形" /></ZoomableCanvas>{error ? <VisualizationFallback source={code} error={error} /> : <Disclosure label="查看图形定义"><pre>{code}</pre></Disclosure>}</figure>
 }
 
 function DataTable({ spec }: { spec: ChartSpec }) {
-  return <details className="chart-data"><summary>查看数据（{spec.data.length} 行）</summary><div className="chart-table-scroll"><table><thead><tr><th>{spec.xLabel || spec.xField}</th>{spec.series.map(s => <th key={s.field}>{s.name || s.field}</th>)}</tr></thead><tbody>{spec.data.map((row, i) => <tr key={i}><td>{row[spec.xField]}</td>{spec.series.map(s => <td key={s.field}>{row[s.field] ?? '—'}</td>)}</tr>)}</tbody></table></div></details>
+  return <Disclosure className="chart-data" label={`查看数据（${spec.data.length} 行）`}><div className="chart-table-scroll"><table><thead><tr><th>{spec.xLabel || spec.xField}</th>{spec.series.map(s => <th key={s.field}>{s.name || s.field}</th>)}</tr></thead><tbody>{spec.data.map((row, i) => <tr key={i}><td>{row[spec.xField]}</td>{spec.series.map(s => <td key={s.field}>{row[s.field] ?? '—'}</td>)}</tr>)}</tbody></table></div></Disclosure>
 }
 
 function ValidChart({ spec, expanded = false }: { spec: ChartSpec; expanded?: boolean }) {

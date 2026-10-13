@@ -13,6 +13,7 @@
     "test:chat:browser": "node tests/run-markdown-streaming-browser.mjs ./chat-streaming.browser.cjs",
     "test:history:browser": "node tests/run-markdown-streaming-browser.mjs ./history-switch.browser.cjs",
     "test:history-layout:browser": "node tests/run-markdown-streaming-browser.mjs ./history-layout.browser.cjs",
+    "test:antd-validation:browser": "node tests/run-markdown-streaming-browser.mjs ./antd-validation-upload.browser.cjs",
     "test:ui:browser": "node tests/run-markdown-streaming-browser.mjs ./ui-migration.browser.cjs",
     "test:interrupt:browser": "node tests/run-markdown-streaming-browser.mjs ./chat-interrupt.browser.cjs",
     "test:nav:browser": "node tests/run-markdown-streaming-browser.mjs ./admin-nav-alignment.browser.cjs",

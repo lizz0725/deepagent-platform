@@ -21,6 +21,10 @@ async (page) => {
   await render(complete + '继续输出')
   await fixture.locator('.chart-canvas svg').waitFor()
   await page.evaluate(() => { window.originalChartSvg = document.querySelector('#markdown-streaming-fixture .chart-canvas svg') })
+  await fixture.getByRole('button', { name: '查看数据（2 行）', exact: true }).click()
+  await fixture.locator('.chart-data table').waitFor()
+  await fixture.getByRole('button', { name: '查看数据（2 行）', exact: true }).click()
+  if (await fixture.locator('.chart-data table').isVisible()) throw new Error('Chart data did not collapse')
   for (let i = 0; i < 12; i++) {
     const tail = `继续输出 ${'文字'.repeat(i + 1)}`
     await render(complete + tail)

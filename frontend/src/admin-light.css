@@ -25,30 +25,7 @@
   border-right: 1px solid var(--admin-line);
 }
 .admin-light .admin-nav-head { padding: 0 8px 28px; }
-.admin-light .admin-nav-group { display: grid; gap: 4px; margin-bottom: 22px; }
-.admin-light .nav-caption { padding: 0 12px 7px; color: #97a3b8; font-size: 10px; letter-spacing: .14em; }
-.admin-light .admin-nav-item {
-  display: inline-flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 11px;
-  width: 100%;
-  min-height: 44px;
-  margin: 0;
-  padding: 10px 12px;
-  color: #71809a;
-  text-align: left;
-  border-color: transparent;
-  border-radius: 10px;
-  font-size: 13px;
-  font-weight: 650;
-}
-.admin-light .admin-nav-item:hover { color: var(--admin-brand); background: #f3f4ff; }
-.admin-light .admin-nav-item.active { color: #515bd0; background: var(--admin-brand-soft); border-color: #dce0ff; box-shadow: inset 3px 0 #6871e7; }
-.admin-light .admin-nav-item svg:first-child { flex: 0 0 17px; }
-.admin-light .admin-nav-item span { flex: 1; min-width: 0; }
-.admin-light .admin-nav-item.active svg:first-child { color: #6b71e8; }
-.admin-light .admin-nav-item .nav-caret { flex: 0 0 14px; margin-left: auto; color: #7d85df; }
+.admin-light .nav-caption { color: #97a3b8; font-size: 10px; letter-spacing: .14em; }
 .admin-light .admin-nav-foot { gap: 16px; padding: 17px 10px 5px; border-color: var(--admin-line); }
 .admin-light .health-dot { color: #687b96; font-size: 11px; }
 .admin-light .health-dot span, .admin-light .status-chip span { background: #37ae80; box-shadow: 0 0 0 3px #37ae801a; }
@@ -209,3 +186,24 @@
   .admin-light .form-card, .admin-light .sticky-card, .admin-light .panel-card { padding: 16px; }
   .admin-light .summary-config-grid { grid-template-columns: 1fr; }
 }
+
+/* Navigation behavior and keyboard support belong to Ant Menu. */
+.admin-light .admin-nav .ant-menu { background: transparent; border-inline-end: 0; }
+.admin-light .admin-nav .ant-menu-item-group-title { padding: 16px 12px 7px; color: #97a3b8; font-size: 11px; }
+.admin-light .admin-nav .ant-menu-item { width: 100%; margin-inline: 0; height: 44px; line-height: 44px; font-size: 13px; font-weight: 600; }
+.admin-light .admin-nav .ant-menu-item-selected { background: #eef0ff; }
+.admin-light .ant-form-item { margin-bottom: 16px; }
+.admin-light .ant-form-item-label > label { display: inline-flex; color: #63718a; font-size: 12px; font-weight: 600; letter-spacing: 0; }
+.admin-light .ant-card.resource-card > .ant-card-body { display: flex; flex-direction: column; height: 100%; }
+.admin-light .ant-card.resource-card .card-actions { margin-top: auto; }
+.admin-light .stat-card.ant-card { display: block; }
+.admin-light .stat-card .ant-statistic-title { color: #77859d; font-size: 11px; }
+.admin-light .stat-card .ant-statistic-content { color: #4e5ed0; font-size: 24px; }
+.admin-light .stat-card .ant-statistic-content-value { color: inherit; }
+.admin-light .stat-card .stat-icon { display: inline-grid; margin-right: 8px; vertical-align: middle; }
+.admin-light .hero-strip.ant-card > .ant-card-body { width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 20px; }
+.admin-light .stat-card.ant-card > .ant-card-body { display: grid; grid-template-columns: auto 1fr; column-gap: 11px; align-items: center; }
+.admin-light .stat-card.ant-card .stat-icon { grid-row: span 2; margin: 0; }
+.admin-light .stat-card.ant-card small { grid-column: 2; }
+.admin-light .stat-card.ant-card > .ant-card-body::before,
+.admin-light .stat-card.ant-card > .ant-card-body::after { display: none; }

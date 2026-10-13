@@ -33,18 +33,18 @@ async (page) => {
   const snapshots = []
 
   for (const label of labels) {
-    await page.getByRole('button', { name: label, exact: true }).click()
+    await page.getByRole('menuitem', { name: label, exact: true }).click()
     await page.locator('.admin-topbar h1').filter({ hasText: label }).waitFor()
     const rows = await page.evaluate((items) => items.map((item) => {
-      const button = [...document.querySelectorAll('.admin-nav-item')].find((node) => node.textContent.includes(item))
-      const icon = button?.querySelector('svg:first-child')
-      const text = button?.querySelector('span')
+      const button = [...document.querySelectorAll('.admin-nav .ant-menu-item')].find((node) => node.textContent.includes(item))
+      const icon = button?.querySelector('svg')
+      const text = button?.querySelector('.ant-menu-title-content')
       const buttonBox = button?.getBoundingClientRect()
       const iconBox = icon?.getBoundingClientRect()
       const textBox = text?.getBoundingClientRect()
       return {
         label: item,
-        active: button?.classList.contains('active') || false,
+        active: button?.classList.contains('ant-menu-item-selected') || false,
         buttonX: buttonBox?.x ?? null,
         iconX: iconBox?.x ?? null,
         textX: textBox?.x ?? null,

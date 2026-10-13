@@ -243,7 +243,9 @@ function RegisteredUiCard({ component, props }: { component: string; props: Reco
 
 function ToolCallCard({ name, status, parameters, result }: { name: string; status: string; parameters: unknown; result?: unknown }) {
   const statusLabel = status === 'complete' ? '已完成' : status === 'error' || status === 'failed' ? '失败' : '执行中'
-  return <Collapse className={`tool-call-row ${status !== 'complete' ? 'running' : ''}`} size="small" ghost expandIconPlacement="end" items={[{ key: 'tool', label: <div className="tool-call-head"><Activity size={13} /><strong>{name}</strong><span>{statusLabel}</span></div>, children: <div className="tool-call-details">{formatUiPayload(parameters) && <Disclosure label="调用参数"><pre>{formatUiPayload(parameters)}</pre></Disclosure>}{result !== undefined && result !== null && result !== '' && <Disclosure label="查看结果"><pre>{formatUiPayload(result)}</pre></Disclosure>}</div> }]} />
+  const formattedParameters = formatUiPayload(parameters)
+  const formattedResult = result !== undefined && result !== null && result !== '' ? formatUiPayload(result) : ''
+  return <Collapse className={`tool-call-row ${status !== 'complete' ? 'running' : ''}`} size="small" ghost expandIconPlacement="end" items={[{ key: 'tool', label: <div className="tool-call-head"><Activity size={13} /><strong>{name}</strong><span>{statusLabel}</span></div>, children: <div className="tool-call-details">{formattedParameters && <section className="tool-call-detail"><span>调用参数</span><pre>{formattedParameters}</pre></section>}{formattedResult && <section className="tool-call-detail"><span>查看结果</span><pre>{formattedResult}</pre></section>}</div> }]} />
 }
 
 function RegisteredToolCard({ name, status, parameters, result }: { name: string; status: string; parameters: unknown; result?: unknown }) {

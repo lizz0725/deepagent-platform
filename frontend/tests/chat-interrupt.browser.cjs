@@ -324,27 +324,22 @@ async (page) => {
   const compactTool = page.locator('.tool-call-row').filter({ has: page.locator('strong', { hasText: /^ls$/ }) }).last()
   assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active') && el.getBoundingClientRect().height <= 32), 'Collapsed tool row has excess height')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
-  await compactTool.getByText('调用参数', { exact: true }).click()
+  assert(await compactTool.locator('.tool-call-detail').count() === 2, 'One tool-row click should reveal both parameter and result sections')
+  assert(await compactTool.getByText('调用参数', { exact: true }).isVisible(), 'Expanded tool parameters label is not visible')
+  assert(await compactTool.getByText('查看结果', { exact: true }).isVisible(), 'Expanded tool result label is not visible')
   assert(await compactTool.locator('pre').first().isVisible(), 'Expanded tool parameters are not visible')
-  await compactTool.getByText('查看结果', { exact: true }).click()
   assert(await compactTool.locator('pre').last().isVisible(), 'Expanded tool result is not visible')
-  const disclosureStyles = await compactTool.locator('.studio-disclosure .ant-collapse-header').first().evaluate(el => {
-    const parent = el.closest('.tool-call-row')?.querySelector('.tool-call-head')
-    const arrow = el.querySelector('.ant-collapse-arrow')
-    return {
-      labelSize: getComputedStyle(el).fontSize,
-      parentSize: parent ? getComputedStyle(parent).fontSize : null,
-      arrowWidth: arrow ? getComputedStyle(arrow).width : null,
-    }
-  })
-  assert(Number.parseFloat(disclosureStyles.labelSize) < Number.parseFloat(disclosureStyles.parentSize), 'Tool detail labels should be visually subordinate to the parent tool row')
-  assert(disclosureStyles.labelSize === '9px', 'Tool detail labels should use the compact font size')
-  assert(disclosureStyles.arrowWidth === '10px', 'Tool detail disclosure icon should use the compact icon size')
+  const detailStyles = await compactTool.locator('.tool-call-detail > span').first().evaluate(el => ({
+    labelSize: getComputedStyle(el).fontSize,
+    parentSize: getComputedStyle(el.closest('.tool-call-row')?.querySelector('.tool-call-head')).fontSize,
+  }))
+  assert(Number.parseFloat(detailStyles.labelSize) < Number.parseFloat(detailStyles.parentSize), 'Tool detail labels should remain visually subordinate to the parent tool row')
+  assert(detailStyles.labelSize === '9px', 'Tool detail labels should use compact typography')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
   assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), 'Tool row did not collapse again')
   const globCard = page.locator('.tool-call-row').filter({ has: page.locator('strong', { hasText: /^glob$/ }) }).last()
   await globCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
-  assert(await globCard.evaluate(el => getComputedStyle(el.querySelector('.tool-call-details')).rowGap === '3px'), 'Expanded glob details remain too widely spaced')
+  assert(await globCard.evaluate(el => getComputedStyle(el.querySelector('.tool-call-details')).rowGap === '7px'), 'Expanded glob parameter and result sections should use compact spacing')
   for (const [selector, expectedText] of [['.file-read-card', '第一行内容'], ['.file-diff-card', '写入后的内容']]) {
     const fileCard = page.locator(selector).last()
     assert(await fileCard.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), `${selector} should start collapsed after completion; status=${await fileCard.locator('.structured-card-status').textContent().catch(() => 'missing')}; html=${(await fileCard.evaluate(el => el.outerHTML)).slice(0, 700)}`)

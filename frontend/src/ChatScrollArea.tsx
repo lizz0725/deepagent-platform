@@ -169,6 +169,6 @@ export function ChatScrollArea({ children, sessionKey, turns = [] }: ChatScrollA
   return <div className="message-stack" ref={viewport}><div ref={content}>{children}</div>{turns.length > 0 && <nav className="chat-turn-rail" aria-label="对话快速定位">{turns.map((turn, order) => {
     const active = activeTurn === turn.index
     const title = <div className="chat-turn-tooltip"><strong>{excerpt(turn.question, `第 ${order + 1} 轮提问`)}</strong><span>{excerpt(turn.answer, '等待智能体回复')}</span></div>
-    return <Tooltip key={turn.index} title={title} placement="left" mouseEnterDelay={0.25}><Button type="text" className={`chat-turn-marker ${active ? 'active' : ''}`} aria-current={active ? 'true' : undefined} aria-label={`跳转到第 ${order + 1} 轮对话：${excerpt(turn.question, '空提问')}`} onClick={() => jumpToTurn(turn)}><span className="chat-turn-marker-line" /></Button></Tooltip>
+    return <Tooltip key={turn.index} title={title} placement="left" mouseEnterDelay={0.25} color="#fff" classNames={{ root: 'chat-turn-tooltip-popup' }} styles={{ container: { color: '#526174', background: '#fff', border: '1px solid #dfe5ef', borderRadius: 10, boxShadow: '0 8px 24px rgb(38 52 77 / 14%)', padding: '12px 14px' } }}><Button type="text" className={`chat-turn-marker ${active ? 'active' : ''}`} aria-current={active ? 'true' : undefined} aria-label={`跳转到第 ${order + 1} 轮对话：${excerpt(turn.question, '空提问')}`} onClick={() => jumpToTurn(turn)}><span className="chat-turn-marker-line" /></Button></Tooltip>
   })}</nav>}</div>
 }

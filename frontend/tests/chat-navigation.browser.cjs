@@ -68,6 +68,14 @@ async function expectVisible(locator, label) {
   await markers.nth(4).hover()
   await page.locator('.chat-turn-tooltip strong').filter({ hasText: '第 5 轮用户问题' }).waitFor()
   await page.locator('.chat-turn-tooltip span').filter({ hasText: '第 5 轮助手回答' }).waitFor()
+  const tooltipStyle = await page.locator('.chat-turn-tooltip').evaluate(el => {
+    const container = el.parentElement
+    const style = getComputedStyle(container)
+    return { background: style.backgroundColor, color: style.color, borderColor: style.borderTopColor }
+  })
+  if (tooltipStyle.background !== 'rgb(255, 255, 255)' || tooltipStyle.color !== 'rgb(82, 97, 116)') {
+    throw new Error(`Quick navigation preview should use the light chat theme: ${JSON.stringify(tooltipStyle)}`)
+  }
 
   const beforeJumpTop = await stack.evaluate(el => el.scrollTop)
   await markers.first().click()

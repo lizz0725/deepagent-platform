@@ -372,8 +372,8 @@
 .chat-turn-marker.active .chat-turn-marker-line { width: 20px; background: #6875a1; }
 .chat-turn-marker:hover .chat-turn-marker-line { width: 20px; background: #8894b3; }
 .chat-turn-tooltip { display: grid; gap: 8px; max-width: 300px; line-height: 1.6; overflow-wrap: anywhere; }
-.chat-turn-tooltip strong { font-size: 12px; font-weight: 500; }
-.chat-turn-tooltip span { font-size: 11px; opacity: .8; }
+.chat-turn-tooltip strong { color: #344054; font-size: 12px; font-weight: 600; }
+.chat-turn-tooltip span { color: #63718a; font-size: 11px; opacity: 1; }
 @media (max-width: 1000px) {
   .chat-shell .chat-canvas { padding-right: 0; }
   .chat-turn-rail { display: none; }

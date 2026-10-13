@@ -374,6 +374,7 @@
 .chat-turn-tooltip { display: grid; gap: 8px; max-width: 300px; line-height: 1.6; overflow-wrap: anywhere; }
 .chat-turn-tooltip strong { color: #344054; font-size: 12px; font-weight: 600; }
 .chat-turn-tooltip span { color: #63718a; font-size: 11px; opacity: 1; }
+.resource-card .skill-description { display: -webkit-box; min-height: 70px; max-height: 70px; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
 @media (max-width: 1000px) {
   .chat-shell .chat-canvas { padding-right: 0; }
   .chat-turn-rail { display: none; }

@@ -149,7 +149,7 @@ function toolArgs(parameters: unknown): Record<string, unknown> {
 function CardHeader({ icon: Icon, title, status }: { icon: any; title: string; status?: string }) {
   const running = status !== 'complete' && status !== 'error' && status !== 'failed'
   const failed = status === 'error' || status === 'failed'
-  return <div className="structured-card-head"><span className="structured-card-icon"><Icon size={14} /></span><strong>{title}</strong><Tag color={failed ? 'error' : running ? 'processing' : 'success'}>{failed ? '失败' : running ? '执行中' : '已完成'}</Tag></div>
+  return <div className="structured-card-head"><span className="structured-card-icon"><Icon size={14} /></span><strong>{title}</strong><span className={`structured-card-status ${failed ? 'error' : running ? 'running' : ''}`}>{failed ? '失败' : running ? '执行中' : '已完成'}</span></div>
 }
 
 function StructuredCardFrame({ className = '', children }: { className?: string; children: React.ReactNode }) {
@@ -176,10 +176,21 @@ function StickyCard({ className = '', children }: { className?: string; children
   return <Card className={`sticky-card ${className}`} styles={{ body: { padding: 0 } }}>{children}</Card>
 }
 
+function StructuredToolCollapse({ className, title, path, status, children }: { className: string; title: string; path: string; status: string; children: React.ReactNode }) {
+  const running = status !== 'complete' && status !== 'error' && status !== 'failed'
+  const failed = status === 'error' || status === 'failed'
+  const statusLabel = failed ? '失败' : running ? '执行中' : '已完成'
+  const [activeKeys, setActiveKeys] = useState<string[]>(running ? ['tool'] : [])
+  useEffect(() => setActiveKeys(running ? ['tool'] : []), [running])
+  return <Collapse className={`structured-tool-collapse ${className}`} size="small" ghost expandIconPlacement="end"
+    activeKey={activeKeys} onChange={keys => setActiveKeys(Array.isArray(keys) ? keys : [keys])}
+    items={[{ key: 'tool', label: <div className="structured-card-head"><span className="structured-card-icon"><FileCode2 size={14} /></span><div className="structured-tool-title"><strong>{title}</strong><span className="structured-card-path" title={path}>{path}</span></div><span className={`structured-card-status ${failed ? 'error' : running ? 'running' : ''}`}>{statusLabel}</span></div>, children: <div className="structured-tool-content">{children}</div> }]} />
+}
+
 function FileReadCard({ parameters, result, status }: { parameters: unknown; result?: unknown; status: string }) {
   const args = toolArgs(parameters)
   const path = String(args.file_path || args.path || '文件')
-  return <StructuredCardFrame className="file-read-card"><CardHeader icon={FileCode2} title="读取文件" status={status} /><div className="structured-card-path">{path}</div>{result !== undefined && result !== null && result !== '' && <Disclosure label="查看读取结果" defaultOpen={status !== 'complete'}><pre>{formatUiPayload(result)}</pre></Disclosure>}</StructuredCardFrame>
+  return <StructuredToolCollapse className="file-read-card" title="读取文件" path={path} status={status}>{result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredToolCollapse>
 }
 
 function FileDiffCard({ name, parameters, result, status }: { name: string; parameters: unknown; result?: unknown; status: string }) {
@@ -187,7 +198,7 @@ function FileDiffCard({ name, parameters, result, status }: { name: string; para
   const oldText = String(args.old_string ?? args.old_content ?? '')
   const newText = String(args.new_string ?? args.new_content ?? '')
   const path = String(args.file_path || args.path || '文件')
-  return <StructuredCardFrame className="file-diff-card"><CardHeader icon={FileCode2} title={name === 'write_file' ? '写入文件' : '修改文件'} status={status} /><div className="structured-card-path">{path}</div>{oldText || newText ? <div className="diff-preview"><pre className="diff-removed">{oldText ? `- ${oldText}` : '（新增内容）'}</pre><pre className="diff-added">{newText ? `+ ${newText}` : '（删除内容）'}</pre></div> : result !== undefined && result !== null && result !== '' && <Disclosure label="查看结果"><pre>{formatUiPayload(result)}</pre></Disclosure>}</StructuredCardFrame>
+  return <StructuredToolCollapse className="file-diff-card" title={name === 'write_file' ? '写入文件' : '修改文件'} path={path} status={status}>{oldText || newText ? <div className="diff-preview"><pre className="diff-removed">{oldText ? `- ${oldText}` : '（新增内容）'}</pre><pre className="diff-added">{newText ? `+ ${newText}` : '（删除内容）'}</pre></div> : result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredToolCollapse>
 }
 
 function ProgressCard({ name, status, parameters }: { name: string; status: string; parameters: unknown }) {

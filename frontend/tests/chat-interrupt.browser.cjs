@@ -232,6 +232,18 @@ async (page) => {
     { type: 'TOOL_CALL_ARGS', toolCallId: 'timeline-tool-ls', delta: '{"path":"."}' },
     { type: 'TOOL_CALL_END', toolCallId: 'timeline-tool-ls' },
     { type: 'TOOL_CALL_RESULT', messageId: 'timeline-tool-ls-result', toolCallId: 'timeline-tool-ls', content: 'frontend\nbackend\n' },
+    { type: 'TOOL_CALL_START', toolCallId: 'timeline-tool-glob', toolCallName: 'glob' },
+    { type: 'TOOL_CALL_ARGS', toolCallId: 'timeline-tool-glob', delta: '{"pattern":"**/*.py"}' },
+    { type: 'TOOL_CALL_END', toolCallId: 'timeline-tool-glob' },
+    { type: 'TOOL_CALL_RESULT', messageId: 'timeline-tool-glob-result', toolCallId: 'timeline-tool-glob', content: 'backend/app.py\nbackend/tools.py\n' },
+    { type: 'TOOL_CALL_START', toolCallId: 'timeline-tool-read', toolCallName: 'read_file' },
+    { type: 'TOOL_CALL_ARGS', toolCallId: 'timeline-tool-read', delta: '{"file_path":"/doc/example.md"}' },
+    { type: 'TOOL_CALL_END', toolCallId: 'timeline-tool-read' },
+    { type: 'TOOL_CALL_RESULT', messageId: 'timeline-tool-read-result', toolCallId: 'timeline-tool-read', content: '第一行内容\n第二行内容' },
+    { type: 'TOOL_CALL_START', toolCallId: 'timeline-tool-write', toolCallName: 'write_file' },
+    { type: 'TOOL_CALL_ARGS', toolCallId: 'timeline-tool-write', delta: '{"file_path":"/doc/output.md","new_string":"写入后的内容"}' },
+    { type: 'TOOL_CALL_END', toolCallId: 'timeline-tool-write' },
+    { type: 'TOOL_CALL_RESULT', messageId: 'timeline-tool-write-result', toolCallId: 'timeline-tool-write', content: '文件写入成功' },
     { type: 'TEXT_MESSAGE_START', messageId: 'timeline-after-question', role: 'assistant' },
     { type: 'TEXT_MESSAGE_CONTENT', messageId: 'timeline-after-question', delta: '已记录你的选择，下面继续执行。' },
     { type: 'TEXT_MESSAGE_END', messageId: 'timeline-after-question' },
@@ -306,6 +318,18 @@ async (page) => {
   assert(await compactTool.locator('pre').last().isVisible(), 'Expanded tool result is not visible')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
   assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), 'Tool card did not collapse again')
+  const globCard = page.locator('.compact-tool-card').filter({ has: page.locator('strong', { hasText: /^glob$/ }) }).last()
+  await globCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
+  assert(await globCard.evaluate(el => getComputedStyle(el.querySelector('.tool-call-details')).rowGap === '3px'), 'Expanded glob details remain too widely spaced')
+  for (const [selector, expectedText] of [['.file-read-card', '第一行内容'], ['.file-diff-card', '写入后的内容']]) {
+    const fileCard = page.locator(selector).last()
+    assert(await fileCard.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), `${selector} should start collapsed after completion; status=${await fileCard.locator('.structured-card-status').textContent().catch(() => 'missing')}; html=${(await fileCard.evaluate(el => el.outerHTML)).slice(0, 700)}`)
+    assert(await fileCard.locator('.structured-card-status').evaluate(el => !el.classList.contains('ant-tag')), `${selector} completion status should be plain text without a dark badge background`)
+    await fileCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
+    assert(await fileCard.locator('pre').filter({ hasText: expectedText }).isVisible(), `${selector} content did not expand`)
+    await fileCard.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
+    assert(await fileCard.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), `${selector} did not collapse again`)
+  }
   await page.screenshot({ path: '/Users/ray/dev/projects/deepagent-demo/output/question-timeline.png', fullPage: true })
   await page.getByRole('radio', { name: /^继续$/ }).check()
   await page.getByRole('button', { name: '提交回答', exact: true }).click()

@@ -328,6 +328,17 @@ async (page) => {
   assert(await compactTool.locator('pre').first().isVisible(), 'Expanded tool parameters are not visible')
   await compactTool.getByText('查看结果', { exact: true }).click()
   assert(await compactTool.locator('pre').last().isVisible(), 'Expanded tool result is not visible')
+  const disclosureStyles = await compactTool.locator('.studio-disclosure .ant-collapse-header').first().evaluate(el => {
+    const parent = el.closest('.tool-call-row')?.querySelector('.tool-call-head')
+    const arrow = el.querySelector('.ant-collapse-arrow')
+    return {
+      labelSize: getComputedStyle(el).fontSize,
+      parentSize: parent ? getComputedStyle(parent).fontSize : null,
+      arrowWidth: arrow ? getComputedStyle(arrow).width : null,
+    }
+  })
+  assert(disclosureStyles.labelSize === disclosureStyles.parentSize, 'Tool detail labels should match the parent tool row font size')
+  assert(disclosureStyles.arrowWidth === '11px', 'Tool detail disclosure icon should use the compact icon size')
   await compactTool.locator(':scope > .ant-collapse-item > .ant-collapse-header').click()
   assert(await compactTool.evaluate(el => !el.querySelector(':scope > .ant-collapse-item-active')), 'Tool row did not collapse again')
   const globCard = page.locator('.tool-call-row').filter({ has: page.locator('strong', { hasText: /^glob$/ }) }).last()

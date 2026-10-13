@@ -97,6 +97,13 @@ async (page) => {
   const conversationTimeTooltip = page.getByRole('tooltip')
   await conversationTimeTooltip.waitFor()
   assert((await conversationTimeTooltip.innerText()).includes('最近活动：'), 'Conversation hover does not show the session time')
+  const tooltipStyle = await conversationTimeTooltip.evaluate(element => ({
+    background: getComputedStyle(element).backgroundColor,
+    color: getComputedStyle(element).color,
+    fontSize: getComputedStyle(element).fontSize,
+    borderRadius: getComputedStyle(element).borderRadius
+  }))
+  assert(tooltipStyle.background === 'rgb(255, 255, 255)' && tooltipStyle.fontSize === '12px' && tooltipStyle.borderRadius === '8px', 'Conversation time tooltip is not using the subtle sidebar style: ' + JSON.stringify(tooltipStyle))
   await page.getByRole('button', { name: /输入框回归/ }).click()
   await page.evaluate(() => {
     const originalFetch = window.fetch

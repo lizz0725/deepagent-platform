@@ -404,3 +404,5 @@
 .structured-card.ant-card > .ant-card-body::after,
 .interrupt-card.ant-card > .ant-card-body::before,
 .interrupt-card.ant-card > .ant-card-body::after { display: none; }
+
+.conversation-time-tooltip-arrow::before { background: #fff !important; }

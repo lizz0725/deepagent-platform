@@ -14,7 +14,7 @@ import { ChartVisualization, MermaidDiagram } from './Visualizations'
 import { Disclosure } from './Disclosure'
 import {
   Activity, ArrowUpRight, Bot, Check, ChevronDown, CircleAlert, CircleHelp, Code2, Database,
-  ExternalLink, FileCode2, Gauge, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, LogOut,
+  ExternalLink, FileCode2, FileSearch, Gauge, KeyRound, LayoutDashboard, LifeBuoy, LockKeyhole, LogOut,
   Menu, MessageSquare, Plus, RefreshCw, Save, Search, Send, Server, Settings2, ShieldCheck,
   Sparkles, Square, SquareTerminal, TestTube2, Trash2, Upload as UploadIcon, WandSparkles, X, Zap,
 } from 'lucide-react'
@@ -182,7 +182,7 @@ function StickyCard({ className = '', children }: { className?: string; children
   return <Card className={`sticky-card ${className}`} styles={{ body: { padding: 0 } }}>{children}</Card>
 }
 
-function StructuredToolCollapse({ className, title, path, status, children }: { className: string; title: string; path: string; status: string; children: React.ReactNode }) {
+function StructuredToolCollapse({ className, title, path, status, children, icon: Icon = FileCode2 }: { className: string; title: string; path: string; status: string; children: React.ReactNode; icon?: typeof FileCode2 }) {
   const running = status !== 'complete' && status !== 'error' && status !== 'failed'
   const failed = status === 'error' || status === 'failed'
   const statusLabel = failed ? '失败' : running ? '执行中' : '已完成'
@@ -190,13 +190,13 @@ function StructuredToolCollapse({ className, title, path, status, children }: { 
   useEffect(() => setActiveKeys(running ? ['tool'] : []), [running])
   return <Collapse className={`structured-tool-collapse ${className}`} size="small" ghost expandIconPlacement="end"
     activeKey={activeKeys} onChange={keys => setActiveKeys(Array.isArray(keys) ? keys : [keys])}
-    items={[{ key: 'tool', label: <div className="structured-card-head"><span className="structured-card-icon"><FileCode2 size={14} /></span><div className="structured-tool-title"><strong>{title}</strong><span className="structured-card-path" title={path}>{path}</span></div><span className={`structured-card-status ${failed ? 'error' : running ? 'running' : ''}`}>{statusLabel}</span></div>, children: <div className="structured-tool-content">{children}</div> }]} />
+    items={[{ key: 'tool', label: <div className="structured-card-head"><span className="structured-card-icon"><Icon size={14} /></span><div className="structured-tool-title"><strong>{title}</strong><span className="structured-card-path" title={path}>{path}</span></div><span className={`structured-card-status ${failed ? 'error' : running ? 'running' : ''}`}>{statusLabel}</span></div>, children: <div className="structured-tool-content">{children}</div> }]} />
 }
 
 function FileReadCard({ parameters, result, status }: { parameters: unknown; result?: unknown; status: string }) {
   const args = toolArgs(parameters)
   const path = String(args.file_path || args.path || '文件')
-  return <StructuredToolCollapse className="file-read-card" title="读取文件" path={path} status={status}>{result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredToolCollapse>
+  return <StructuredToolCollapse className="file-read-card" title="读取文件" path={path} status={status} icon={FileSearch}>{result !== undefined && result !== null && result !== '' && <pre>{formatUiPayload(result)}</pre>}</StructuredToolCollapse>
 }
 
 function FileDiffCard({ name, parameters, result, status }: { name: string; parameters: unknown; result?: unknown; status: string }) {

@@ -2,7 +2,7 @@ export type Agent = {
   id: string; name: string; icon: string; description: string; status?: string; version?: number; model_id?: string; mcp_ids?: string[]; skill_ids?: string[]; config?: { mcp_ids?: string[]; skill_ids?: string[]; [key: string]: unknown }; updated_at?: string
 }
 export type Model = { id: string; provider: string; model_name: string; display_name: string; base_url?: string; api_key_ref?: string; has_api_key?: boolean; config: Record<string, unknown>; enabled: boolean }
-export type Mcp = { id: string; name: string; transport: string; endpoint?: string; command?: string; args: string[]; timeout_ms: number; headers: Record<string,string>; tools: Record<string, unknown>; enabled: boolean; health_status: string; last_error?: string }
+export type Mcp = { id: string; name: string; description?: string; transport: string; endpoint?: string; command?: string; args: string[]; timeout_ms: number; headers: Record<string,string>; tools: Record<string, unknown>; enabled: boolean; health_status: string; last_error?: string }
 export type Skill = { id: string; name: string; path: string; description: string; trigger: string; version: string; content_hash?: string; validation_status: string; enabled: boolean }
 export type Conversation = { thread_id: string; title: string; agent_id: string; agent_version: number; runtime_key: string; updated_at: string }
 

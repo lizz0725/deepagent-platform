@@ -33,7 +33,7 @@ from .agent_runtime import AgentRuntimeManager
 from .agent_tools import Context
 from .model_factory import PROVIDER_CATALOG, list_provider_models, query_balance, test_model
 from .mcp_registry import check_and_persist_mcp
-from .platform_config import BUILTIN_TOOL_CATALOG, BUILTIN_TOOL_KEYS, AgentWriteRequest, public_agent
+from .platform_config import AgentWriteRequest, public_agent
 from .platform_repository import PlatformRepository
 
 load_dotenv()
@@ -145,10 +145,13 @@ class PermissionGroupWriteRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     enabled: bool = True
-    user_ids: list[UUID] = Field(default_factory=list)
+    # Direct user grants coexist with group grants inherited from departments
+    # and roles. Omission preserves current direct memberships.
+    user_ids: list[UUID] | None = None
+    role_ids: list[UUID] = Field(default_factory=list)
+    department_ids: list[UUID] = Field(default_factory=list)
     skill_ids: list[UUID] = Field(default_factory=list)
     mcp_tools: list[McpToolGrant] = Field(default_factory=list)
-    builtin_tools: list[str] = Field(default_factory=list)
 
     @field_validator("name")
     @classmethod
@@ -157,18 +160,36 @@ class PermissionGroupWriteRequest(BaseModel):
             raise ValueError("权限组名称不能为空")
         return value.strip()
 
-    @field_validator("builtin_tools")
-    @classmethod
-    def known_builtin_tools(cls, values: list[str]) -> list[str]:
-        unknown = set(values) - BUILTIN_TOOL_KEYS
-        if unknown:
-            raise ValueError(f"未知内置工具：{', '.join(sorted(unknown))}")
-        return list(dict.fromkeys(values))
-
     @field_validator("user_ids", "skill_ids")
     @classmethod
-    def unique_ids(cls, values: list[UUID]) -> list[UUID]:
+    def unique_ids(cls, values: list[UUID] | None) -> list[UUID] | None:
+        return list(dict.fromkeys(values)) if values is not None else None
+
+
+class OrganizationResourceWriteRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=500)
+    enabled: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def nonblank_name(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("名称不能为空")
+        return value.strip()
+
+class UserOrganizationRequest(BaseModel):
+    department_id: UUID | None = None
+    role_ids: list[UUID] = Field(default_factory=list)
+
+    @field_validator("role_ids")
+    @classmethod
+    def unique_role_ids(cls, values: list[UUID]) -> list[UUID]:
         return list(dict.fromkeys(values))
+
+
+class UserPermissionGroupsRequest(BaseModel):
+    group_ids: list[UUID] = Field(default_factory=list)
 
 
 def _password_hash(password: str, salt: bytes | None = None) -> str:
@@ -541,22 +562,110 @@ async def admin_users(admin=Depends(_current_admin)):
     return {"items": await app.state.runtime.repository.list_app_users()}
 
 
+@app.put("/api/admin/users/{user_id}/organization")
+async def update_admin_user_organization(
+    user_id: UUID,
+    request: UserOrganizationRequest,
+    admin=Depends(_current_admin),
+):
+    try:
+        result = await app.state.runtime.repository.set_user_organization(
+            str(user_id), str(request.department_id) if request.department_id else None,
+            [str(role_id) for role_id in request.role_ids],
+        )
+        app.state.runtime.agents.invalidate_all()
+        return result
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        from psycopg import IntegrityError
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(status_code=409, detail="用户、部门或角色关联无效") from exc
+        raise
+
+
+@app.get("/api/admin/departments")
+async def admin_departments(admin=Depends(_current_admin)):
+    return {"items": await app.state.runtime.repository.list_departments()}
+
+
+@app.get("/api/admin/roles")
+async def admin_roles(admin=Depends(_current_admin)):
+    return {"items": await app.state.runtime.repository.list_roles()}
+
+
+async def _save_admin_organization_resource(kind: str, resource_id: UUID | None, request: OrganizationResourceWriteRequest):
+    try:
+        result = await app.state.runtime.repository.save_organization_resource(
+            kind, request.model_dump(exclude_unset=True), str(resource_id) if resource_id else None
+        )
+        app.state.runtime.agents.invalidate_all()
+        return result
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        from psycopg import IntegrityError
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(status_code=409, detail="名称重复或关联的权限组无效") from exc
+        raise
+
+
+@app.post("/api/admin/departments")
+async def create_admin_department(request: OrganizationResourceWriteRequest, admin=Depends(_current_admin)):
+    return await _save_admin_organization_resource("department", None, request)
+
+
+@app.put("/api/admin/departments/{department_id}")
+async def update_admin_department(department_id: UUID, request: OrganizationResourceWriteRequest, admin=Depends(_current_admin)):
+    return await _save_admin_organization_resource("department", department_id, request)
+
+
+@app.post("/api/admin/roles")
+async def create_admin_role(request: OrganizationResourceWriteRequest, admin=Depends(_current_admin)):
+    return await _save_admin_organization_resource("role", None, request)
+
+
+@app.put("/api/admin/roles/{role_id}")
+async def update_admin_role(role_id: UUID, request: OrganizationResourceWriteRequest, admin=Depends(_current_admin)):
+    return await _save_admin_organization_resource("role", role_id, request)
+
+
+async def _delete_admin_organization_resource(kind: str, resource_id: UUID):
+    try:
+        await app.state.runtime.repository.delete_organization_resource(kind, str(resource_id))
+        app.state.runtime.agents.invalidate_all()
+        return {"ok": True}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.delete("/api/admin/departments/{department_id}")
+async def delete_admin_department(department_id: UUID, admin=Depends(_current_admin)):
+    return await _delete_admin_organization_resource("department", department_id)
+
+
+@app.delete("/api/admin/roles/{role_id}")
+async def delete_admin_role(role_id: UUID, admin=Depends(_current_admin)):
+    return await _delete_admin_organization_resource("role", role_id)
+
+
 @app.get("/api/admin/permission-groups")
 async def admin_permission_groups(admin=Depends(_current_admin)):
     repository = app.state.runtime.repository
     return {
         "items": await repository.list_permission_groups(),
         "users": await repository.list_app_users(),
+        "roles": await repository.list_roles(),
+        "departments": await repository.list_departments(),
         "skills": await repository.list_skills(),
         "mcps": await repository.list_mcps(),
-        "builtin_tools": list(BUILTIN_TOOL_CATALOG),
     }
 
 
 @app.post("/api/admin/permission-groups")
 async def create_admin_permission_group(request: PermissionGroupWriteRequest, admin=Depends(_current_admin)):
     try:
-        result = await app.state.runtime.repository.save_permission_group(request.model_dump())
+        result = await app.state.runtime.repository.save_permission_group(request.model_dump(exclude_unset=True))
         app.state.runtime.agents.invalidate_all()
         return result
     except Exception as exc:
@@ -569,7 +678,7 @@ async def create_admin_permission_group(request: PermissionGroupWriteRequest, ad
 @app.put("/api/admin/permission-groups/{group_id}")
 async def update_admin_permission_group(group_id: UUID, request: PermissionGroupWriteRequest, admin=Depends(_current_admin)):
     try:
-        result = await app.state.runtime.repository.save_permission_group(request.model_dump(), str(group_id))
+        result = await app.state.runtime.repository.save_permission_group(request.model_dump(exclude_unset=True), str(group_id))
         app.state.runtime.agents.invalidate_all()
         return result
     except KeyError as exc:
@@ -578,6 +687,27 @@ async def update_admin_permission_group(group_id: UUID, request: PermissionGroup
         from psycopg import IntegrityError
         if isinstance(exc, IntegrityError):
             raise HTTPException(status_code=409, detail="权限组名称或关联资源无效/重复") from exc
+        raise
+
+
+@app.put("/api/admin/users/{user_id}/permission-groups")
+async def update_admin_user_permission_groups(
+    user_id: UUID,
+    request: UserPermissionGroupsRequest,
+    admin=Depends(_current_admin),
+):
+    try:
+        group_ids = await app.state.runtime.repository.set_user_permission_groups(
+            str(user_id), [str(group_id) for group_id in request.group_ids]
+        )
+        app.state.runtime.agents.invalidate_all()
+        return {"user_id": str(user_id), "group_ids": group_ids}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except Exception as exc:
+        from psycopg import IntegrityError
+        if isinstance(exc, IntegrityError):
+            raise HTTPException(status_code=409, detail="用户或权限组不存在/重复") from exc
         raise
 
 

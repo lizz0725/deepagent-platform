@@ -121,6 +121,29 @@ class PlatformRepository:
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
                 );
+                CREATE TABLE IF NOT EXISTS platform_departments (
+                    id UUID PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    enabled BOOLEAN NOT NULL DEFAULT true,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                CREATE TABLE IF NOT EXISTS platform_roles (
+                    id UUID PRIMARY KEY,
+                    name TEXT UNIQUE NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    enabled BOOLEAN NOT NULL DEFAULT true,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                ALTER TABLE app_users ADD COLUMN IF NOT EXISTS department_id UUID REFERENCES platform_departments(id) ON DELETE SET NULL;
+                CREATE TABLE IF NOT EXISTS app_user_roles (
+                    user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+                    role_id UUID NOT NULL REFERENCES platform_roles(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (user_id, role_id)
+                );
                 CREATE TABLE IF NOT EXISTS user_permission_groups (
                     user_id UUID NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
                     group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
@@ -138,17 +161,31 @@ class PlatformRepository:
                     tool_key TEXT NOT NULL,
                     PRIMARY KEY (group_id, mcp_id, tool_key)
                 );
-                CREATE TABLE IF NOT EXISTS group_builtin_tools (
+                CREATE TABLE IF NOT EXISTS role_permission_groups (
+                    role_id UUID NOT NULL REFERENCES platform_roles(id) ON DELETE CASCADE,
                     group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
-                    tool_key TEXT NOT NULL,
-                    PRIMARY KEY (group_id, tool_key)
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (role_id, group_id)
+                );
+                CREATE TABLE IF NOT EXISTS department_permission_groups (
+                    department_id UUID NOT NULL REFERENCES platform_departments(id) ON DELETE CASCADE,
+                    group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (department_id, group_id)
                 );
                 CREATE INDEX IF NOT EXISTS user_permission_groups_group_idx
                     ON user_permission_groups(group_id, user_id);
+                CREATE INDEX IF NOT EXISTS app_user_roles_role_idx ON app_user_roles(role_id, user_id);
+                CREATE INDEX IF NOT EXISTS role_permission_groups_group_idx ON role_permission_groups(group_id, role_id);
+                CREATE INDEX IF NOT EXISTS department_permission_groups_group_idx ON department_permission_groups(group_id, department_id);
                 CREATE INDEX IF NOT EXISTS platform_agents_status_idx
                     ON platform_agents(status, updated_at DESC);
                 """
             )
+            # Built-in tools are configured per Agent version (`tool_policies`),
+            # not granted through user permission groups. Remove the obsolete
+            # prototype table from existing installations as part of setup.
+            await conn.execute("DROP TABLE IF EXISTS group_builtin_tools")
             await self._seed(conn)
             # Early prototype databases used a non-standard placeholder model
             # name. Migrate only that seeded record and its agent references;
@@ -793,9 +830,126 @@ class PlatformRepository:
     async def list_app_users(self) -> list[dict[str, Any]]:
         async with self.pool.connection() as conn:
             result = await conn.execute(
-                "SELECT id, username FROM app_users ORDER BY username"
+                "SELECT u.id, u.username, u.department_id, d.name, d.enabled "
+                "FROM app_users u LEFT JOIN platform_departments d ON d.id=u.department_id "
+                "ORDER BY u.username"
             )
-            return [{"id": str(row[0]), "username": row[1]} for row in await result.fetchall()]
+            items = []
+            for row in await result.fetchall():
+                roles = await conn.execute(
+                    "SELECT r.id, r.name, r.enabled FROM app_user_roles ur "
+                    "JOIN platform_roles r ON r.id=ur.role_id WHERE ur.user_id=%s ORDER BY r.name",
+                    (row[0],),
+                )
+                direct_groups = await conn.execute(
+                    "SELECT g.id, g.name, g.enabled FROM user_permission_groups ug "
+                    "JOIN permission_groups g ON g.id=ug.group_id "
+                    "WHERE ug.user_id=%s ORDER BY g.name", (row[0],),
+                )
+                items.append({
+                    "id": str(row[0]), "username": row[1],
+                    "department_id": str(row[2]) if row[2] else None,
+                    "department_name": row[3], "department_enabled": row[4],
+                    "roles": [{"id": str(item[0]), "name": item[1], "enabled": item[2]} for item in await roles.fetchall()],
+                    "direct_groups": [{"id": str(item[0]), "name": item[1], "enabled": item[2]} for item in await direct_groups.fetchall()],
+                })
+            return items
+
+    async def list_departments(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            result = await conn.execute(
+                "SELECT id,name,description,enabled FROM platform_departments ORDER BY name"
+            )
+            items = []
+            for row in await result.fetchall():
+                groups = await conn.execute(
+                    "SELECT group_id FROM department_permission_groups WHERE department_id=%s ORDER BY group_id",
+                    (row[0],),
+                )
+                items.append({"id": str(row[0]), "name": row[1], "description": row[2],
+                              "enabled": row[3], "group_ids": [str(item[0]) for item in await groups.fetchall()]})
+            return items
+
+    async def list_roles(self) -> list[dict[str, Any]]:
+        async with self.pool.connection() as conn:
+            result = await conn.execute("SELECT id,name,description,enabled FROM platform_roles ORDER BY name")
+            items = []
+            for row in await result.fetchall():
+                groups = await conn.execute(
+                    "SELECT group_id FROM role_permission_groups WHERE role_id=%s ORDER BY group_id",
+                    (row[0],),
+                )
+                items.append({"id": str(row[0]), "name": row[1], "description": row[2],
+                              "enabled": row[3], "group_ids": [str(item[0]) for item in await groups.fetchall()]})
+            return items
+
+    async def save_organization_resource(
+        self, kind: str, payload: dict[str, Any], resource_id: str | None = None
+    ) -> dict[str, Any]:
+        """Create/update one Department or Role; grant links are managed by permission groups."""
+        config = {
+            "department": "platform_departments",
+            "role": "platform_roles",
+        }
+        if kind not in config:
+            raise ValueError("不支持的组织资源类型")
+        table = config[kind]
+        target = UUID(resource_id) if resource_id else uuid4()
+        async with self.pool.connection() as conn:
+            if resource_id:
+                exists = await conn.execute(f"SELECT 1 FROM {table} WHERE id=%s", (target,))
+                if not await exists.fetchone():
+                    raise KeyError("部门或角色不存在")
+            await conn.execute(
+                f"INSERT INTO {table}(id,name,description,enabled) VALUES (%s,%s,%s,%s) "
+                "ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, "
+                "enabled=EXCLUDED.enabled, updated_at=now()",
+                (target, payload["name"].strip(), payload.get("description", "").strip(), payload.get("enabled", True)),
+            )
+            await conn.commit()
+        resources = await (self.list_departments() if kind == "department" else self.list_roles())
+        return next(item for item in resources if item["id"] == str(target))
+
+    async def delete_organization_resource(self, kind: str, resource_id: str) -> None:
+        table = {"department": "platform_departments", "role": "platform_roles"}.get(kind)
+        if not table:
+            raise ValueError("不支持的组织资源类型")
+        async with self.pool.connection() as conn:
+            result = await conn.execute(f"DELETE FROM {table} WHERE id=%s", (UUID(resource_id),))
+            if result.rowcount == 0:
+                raise KeyError("部门或角色不存在")
+            await conn.commit()
+
+    async def set_user_organization(
+        self, user_id: str, department_id: str | None, role_ids: list[str]
+    ) -> dict[str, Any]:
+        user = UUID(user_id)
+        department = UUID(department_id) if department_id else None
+        roles = list(dict.fromkeys(UUID(str(value)) for value in role_ids))
+        async with self.pool.connection() as conn:
+            exists = await conn.execute("SELECT department_id FROM app_users WHERE id=%s", (user,))
+            current_user = await exists.fetchone()
+            if not current_user:
+                raise KeyError("用户不存在")
+            current_department = current_user[0]
+            if department and department != current_department:
+                result = await conn.execute("SELECT 1 FROM platform_departments WHERE id=%s AND enabled=true", (department,))
+                if not await result.fetchone():
+                    raise KeyError("部门不存在或已停用")
+            if roles:
+                result = await conn.execute("SELECT id FROM platform_roles WHERE id=ANY(%s) AND enabled=true", (roles,))
+                enabled_roles = {row[0] for row in await result.fetchall()}
+                current_roles_result = await conn.execute("SELECT role_id FROM app_user_roles WHERE user_id=%s", (user,))
+                current_roles = {row[0] for row in await current_roles_result.fetchall()}
+                if not set(roles).issubset(enabled_roles | current_roles):
+                    raise KeyError("角色不存在或已停用")
+            await conn.execute("UPDATE app_users SET department_id=%s WHERE id=%s", (department, user))
+            await conn.execute("DELETE FROM app_user_roles WHERE user_id=%s", (user,))
+            for role_id in roles:
+                await conn.execute("INSERT INTO app_user_roles(user_id,role_id) VALUES (%s,%s)", (user, role_id))
+            await conn.commit()
+        return {"user_id": str(user), "department_id": str(department) if department else None,
+                "role_ids": [str(role_id) for role_id in roles]}
 
     async def list_permission_groups(self) -> list[dict[str, Any]]:
         async with self.pool.connection() as conn:
@@ -811,6 +965,14 @@ class PlatformRepository:
                     "SELECT user_id FROM user_permission_groups WHERE group_id=%s ORDER BY user_id",
                     (group_id,),
                 )
+                roles = await conn.execute(
+                    "SELECT role_id FROM role_permission_groups WHERE group_id=%s ORDER BY role_id",
+                    (group_id,),
+                )
+                departments = await conn.execute(
+                    "SELECT department_id FROM department_permission_groups WHERE group_id=%s ORDER BY department_id",
+                    (group_id,),
+                )
                 skills = await conn.execute(
                     "SELECT skill_id FROM group_skills WHERE group_id=%s ORDER BY skill_id",
                     (group_id,),
@@ -819,17 +981,14 @@ class PlatformRepository:
                     "SELECT mcp_id, tool_key FROM group_mcp_tools WHERE group_id=%s ORDER BY mcp_id, tool_key",
                     (group_id,),
                 )
-                builtin_tools = await conn.execute(
-                    "SELECT tool_key FROM group_builtin_tools WHERE group_id=%s ORDER BY tool_key",
-                    (group_id,),
-                )
                 items.append({
                     "id": str(group_id), "name": row[1], "description": row[2],
                     "enabled": row[3], "created_at": row[4], "updated_at": row[5],
                     "user_ids": [str(item[0]) for item in await users.fetchall()],
+                    "role_ids": [str(item[0]) for item in await roles.fetchall()],
+                    "department_ids": [str(item[0]) for item in await departments.fetchall()],
                     "skill_ids": [str(item[0]) for item in await skills.fetchall()],
                     "mcp_tools": [{"mcp_id": str(item[0]), "tool_key": item[1]} for item in await mcp_tools.fetchall()],
-                    "builtin_tools": [item[0] for item in await builtin_tools.fetchall()],
                 })
         return items
 
@@ -839,8 +998,9 @@ class PlatformRepository:
         target = UUID(group_id) if group_id else uuid4()
         as_uuid = lambda value: value if isinstance(value, UUID) else UUID(str(value))
         skill_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("skill_ids", [])))
-        user_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("user_ids", [])))
-        builtin_tools = list(dict.fromkeys(payload.get("builtin_tools", [])))
+        user_ids = list(dict.fromkeys(as_uuid(value) for value in (payload.get("user_ids") or [])))
+        role_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("role_ids", [])))
+        department_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("department_ids", [])))
         mcp_tools = list({
             (as_uuid(item["mcp_id"]), item["tool_key"])
             for item in payload.get("mcp_tools", [])
@@ -857,19 +1017,57 @@ class PlatformRepository:
                 "enabled=EXCLUDED.enabled, updated_at=now()",
                 (target, payload["name"].strip(), payload.get("description", "").strip(), payload.get("enabled", True)),
             )
-            for table in ("user_permission_groups", "group_skills", "group_mcp_tools", "group_builtin_tools"):
+            if "user_ids" in payload and payload["user_ids"] is not None:
+                await conn.execute("DELETE FROM user_permission_groups WHERE group_id=%s", (target,))
+                for user_id in user_ids:
+                    await conn.execute("INSERT INTO user_permission_groups(user_id,group_id) VALUES (%s,%s)", (user_id, target))
+            for key, table, column, values, resource_table in (
+                ("role_ids", "role_permission_groups", "role_id", role_ids, "platform_roles"),
+                ("department_ids", "department_permission_groups", "department_id", department_ids, "platform_departments"),
+            ):
+                if key in payload:
+                    if values:
+                        found_result = await conn.execute(f"SELECT id FROM {resource_table} WHERE id=ANY(%s)", (values,))
+                        if {row[0] for row in await found_result.fetchall()} != set(values):
+                            raise KeyError("角色或部门不存在")
+                    await conn.execute(f"DELETE FROM {table} WHERE group_id=%s", (target,))
+                    for value in values:
+                        await conn.execute(f"INSERT INTO {table}({column},group_id) VALUES (%s,%s)", (value, target))
+            for table in ("group_skills", "group_mcp_tools"):
                 await conn.execute(f"DELETE FROM {table} WHERE group_id=%s", (target,))
-            for user_id in user_ids:
-                await conn.execute("INSERT INTO user_permission_groups(user_id,group_id) VALUES (%s,%s)", (user_id, target))
             for skill_id in skill_ids:
                 await conn.execute("INSERT INTO group_skills(group_id,skill_id) VALUES (%s,%s)", (target, skill_id))
             for mcp_id, tool_key in mcp_tools:
                 await conn.execute("INSERT INTO group_mcp_tools(group_id,mcp_id,tool_key) VALUES (%s,%s,%s)", (target, mcp_id, tool_key))
-            for tool_key in builtin_tools:
-                await conn.execute("INSERT INTO group_builtin_tools(group_id,tool_key) VALUES (%s,%s)", (target, tool_key))
             await conn.commit()
         groups = await self.list_permission_groups()
         return next(item for item in groups if item["id"] == str(target))
+
+    async def set_user_permission_groups(
+        self, user_id: str, group_ids: list[str]
+    ) -> list[str]:
+        """Replace one user's group memberships atomically."""
+        user = UUID(user_id)
+        groups = list(dict.fromkeys(UUID(group_id) for group_id in group_ids))
+        async with self.pool.connection() as conn:
+            user_result = await conn.execute("SELECT 1 FROM app_users WHERE id=%s", (user,))
+            if not await user_result.fetchone():
+                raise KeyError("用户不存在")
+            if groups:
+                group_result = await conn.execute(
+                    "SELECT id FROM permission_groups WHERE id = ANY(%s)", (groups,)
+                )
+                found = {row[0] for row in await group_result.fetchall()}
+                if found != set(groups):
+                    raise KeyError("权限组不存在")
+            await conn.execute("DELETE FROM user_permission_groups WHERE user_id=%s", (user,))
+            for group_id in groups:
+                await conn.execute(
+                    "INSERT INTO user_permission_groups(user_id,group_id) VALUES (%s,%s)",
+                    (user, group_id),
+                )
+            await conn.commit()
+        return [str(group_id) for group_id in groups]
 
     async def delete_permission_group(self, group_id: str) -> None:
         async with self.pool.connection() as conn:
@@ -879,30 +1077,37 @@ class PlatformRepository:
             await conn.commit()
 
     async def effective_permissions(self, user_id: str) -> dict[str, set[Any]]:
-        """Union enabled group grants, deduplicating every capability key."""
+        """Union direct, department, and role grants from enabled groups."""
         async with self.pool.connection() as conn:
             skills = await conn.execute(
                 "SELECT DISTINCT gs.skill_id FROM group_skills gs "
-                "JOIN user_permission_groups ug ON ug.group_id=gs.group_id "
                 "JOIN permission_groups g ON g.id=gs.group_id "
-                "WHERE ug.user_id=%s AND g.enabled=true", (user_id,)
+                "WHERE gs.group_id IN ("
+                "SELECT group_id FROM user_permission_groups WHERE user_id=%s UNION "
+                "SELECT dpg.group_id FROM department_permission_groups dpg "
+                "JOIN app_users u ON u.department_id=dpg.department_id "
+                "JOIN platform_departments d ON d.id=dpg.department_id AND d.enabled=true WHERE u.id=%s UNION "
+                "SELECT rpg.group_id FROM role_permission_groups rpg "
+                "JOIN app_user_roles ur ON ur.role_id=rpg.role_id "
+                "JOIN platform_roles r ON r.id=rpg.role_id AND r.enabled=true WHERE ur.user_id=%s"
+                ") AND g.enabled=true", (user_id, user_id, user_id)
             )
             mcp_tools = await conn.execute(
                 "SELECT DISTINCT mt.mcp_id, mt.tool_key FROM group_mcp_tools mt "
-                "JOIN user_permission_groups ug ON ug.group_id=mt.group_id "
                 "JOIN permission_groups g ON g.id=mt.group_id "
-                "WHERE ug.user_id=%s AND g.enabled=true", (user_id,)
-            )
-            builtin_tools = await conn.execute(
-                "SELECT DISTINCT bt.tool_key FROM group_builtin_tools bt "
-                "JOIN user_permission_groups ug ON ug.group_id=bt.group_id "
-                "JOIN permission_groups g ON g.id=bt.group_id "
-                "WHERE ug.user_id=%s AND g.enabled=true", (user_id,)
+                "WHERE mt.group_id IN ("
+                "SELECT group_id FROM user_permission_groups WHERE user_id=%s UNION "
+                "SELECT dpg.group_id FROM department_permission_groups dpg "
+                "JOIN app_users u ON u.department_id=dpg.department_id "
+                "JOIN platform_departments d ON d.id=dpg.department_id AND d.enabled=true WHERE u.id=%s UNION "
+                "SELECT rpg.group_id FROM role_permission_groups rpg "
+                "JOIN app_user_roles ur ON ur.role_id=rpg.role_id "
+                "JOIN platform_roles r ON r.id=rpg.role_id AND r.enabled=true WHERE ur.user_id=%s"
+                ") AND g.enabled=true", (user_id, user_id, user_id)
             )
             return {
                 "skill_ids": {str(row[0]) for row in await skills.fetchall()},
                 "mcp_tools": {(str(row[0]), row[1]) for row in await mcp_tools.fetchall()},
-                "builtin_tools": {row[0] for row in await builtin_tools.fetchall()},
             }
 
     async def get_skill(self, skill_id: str) -> dict[str, Any] | None:

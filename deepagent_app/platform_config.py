@@ -146,6 +146,21 @@ class ToolPolicy(BaseModel):
         return {"allowed_decisions": decisions}
 
 
+def default_agent_tool_policies() -> dict[str, dict[str, Any]]:
+    """Agent-owned defaults for built-in tools; risky operations require approval."""
+    guarded = {"write_file", "edit_file", "delete", "move_file"}
+    return {
+        item["key"]: {
+            "mode": (
+                "disabled" if item["key"] == "execute"
+                else "approval" if item["key"] in guarded
+                else "auto"
+            )
+        }
+        for item in BUILTIN_TOOL_CATALOG
+    }
+
+
 class ModelConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -207,9 +222,16 @@ class AgentConfig(BaseModel):
     mcp_ids: list[str] = Field(default_factory=list)
     skill_ids: list[str] = Field(default_factory=list)
     summary: SummaryConfig = Field(default_factory=SummaryConfig)
-    tool_policies: dict[str, ToolPolicy] = Field(default_factory=dict)
+    tool_policies: dict[str, ToolPolicy] = Field(default_factory=default_agent_tool_policies)
     subagents: list[dict[str, Any]] = Field(default_factory=list)
     memory_paths: list[str] = Field(default_factory=list)
+
+    @field_validator("tool_policies", mode="before")
+    @classmethod
+    def include_agent_tool_defaults(cls, value: Any) -> dict[str, Any]:
+        # Upgrade older/partial Agent configs without consulting user grants.
+        # Explicit per-Agent modes always win, including `disabled`.
+        return {**default_agent_tool_policies(), **(value or {})}
 
     @field_validator("memory_paths")
     @classmethod
@@ -237,7 +259,7 @@ class AgentWriteRequest(BaseModel):
     mcp_ids: list[str] = Field(default_factory=list)
     skill_ids: list[str] = Field(default_factory=list)
     summary: SummaryConfig = Field(default_factory=SummaryConfig)
-    tool_policies: dict[str, ToolPolicy] = Field(default_factory=dict)
+    tool_policies: dict[str, ToolPolicy] = Field(default_factory=default_agent_tool_policies)
     subagents: list[dict[str, Any]] = Field(default_factory=list)
     memory_paths: list[str] = Field(default_factory=list)
     expected_version: int | None = None
@@ -261,20 +283,20 @@ class AgentWriteRequest(BaseModel):
 
 
 BUILTIN_TOOL_CATALOG = (
-    {"key": "ls", "label": "列出目录"},
-    {"key": "read_file", "label": "读取文件"},
-    {"key": "write_file", "label": "写入文件"},
-    {"key": "edit_file", "label": "编辑文件"},
-    {"key": "delete", "label": "删除文件"},
-    {"key": "glob", "label": "文件名搜索"},
-    {"key": "grep", "label": "内容搜索"},
-    {"key": "execute", "label": "执行命令"},
-    {"key": "task", "label": "调用子智能体"},
-    {"key": "ask_user", "label": "向用户提问"},
-    {"key": "render_ui", "label": "渲染动态卡片"},
-    {"key": "project_status", "label": "查看项目状态"},
-    {"key": "add_numbers", "label": "两数相加"},
-    {"key": "move_file", "label": "移动文件"},
+    {"key": "ls", "label": "列出目录", "description": "查看工作区中的文件和子目录。"},
+    {"key": "read_file", "label": "读取文件", "description": "读取工作区内文件内容。"},
+    {"key": "write_file", "label": "写入文件", "description": "在工作区中创建或覆盖文件。"},
+    {"key": "edit_file", "label": "编辑文件", "description": "按指定内容修改工作区文件。"},
+    {"key": "delete", "label": "删除文件", "description": "删除工作区内指定文件或目录。"},
+    {"key": "glob", "label": "文件名搜索", "description": "按路径模式查找工作区文件。"},
+    {"key": "grep", "label": "内容搜索", "description": "在工作区文件中搜索文本。"},
+    {"key": "execute", "label": "执行命令", "description": "在受限工作区环境中运行命令。"},
+    {"key": "task", "label": "调用子智能体", "description": "委派适合并行处理的子任务。"},
+    {"key": "ask_user", "label": "向用户提问", "description": "暂停当前任务并请求用户补充信息。"},
+    {"key": "render_ui", "label": "渲染动态卡片", "description": "向对话中呈现结构化交互卡片。"},
+    {"key": "project_status", "label": "查看项目状态", "description": "读取当前工作区项目状态信息。"},
+    {"key": "add_numbers", "label": "两数相加", "description": "对两个数值执行加法计算。"},
+    {"key": "move_file", "label": "移动文件", "description": "在工作区内移动或重命名文件。"},
 )
 BUILTIN_TOOL_KEYS = frozenset(item["key"] for item in BUILTIN_TOOL_CATALOG)
 

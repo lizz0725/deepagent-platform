@@ -99,7 +99,7 @@ class CapabilityAuthorizationMiddleware(AgentMiddleware):
         if request.tool_call["name"] in self.allowed_tools:
             return await handler(request)
         return ToolMessage(
-            content="当前用户没有此工具的权限，请联系管理员调整权限组。",
+            content="当前智能体未启用此工具，请在智能体配置中调整工具策略。",
             tool_call_id=request.tool_call["id"],
             status="error",
         )
@@ -108,7 +108,7 @@ class CapabilityAuthorizationMiddleware(AgentMiddleware):
         if request.tool_call["name"] in self.allowed_tools:
             return handler(request)
         return ToolMessage(
-            content="当前用户没有此工具的权限，请联系管理员调整权限组。",
+            content="当前智能体未启用此工具，请在智能体配置中调整工具策略。",
             tool_call_id=request.tool_call["id"],
             status="error",
         )
@@ -339,7 +339,7 @@ class AgentRuntimeManager:
 
         summary_config = runtime_summary_config(config.summary)
         authorized_builtin_tools = {
-            name for name in entitlements["builtin_tools"] & BUILTIN_TOOL_KEYS
+            name for name in BUILTIN_TOOL_KEYS
             if agent_enabled(name)
         }
         allowed_tools = authorized_builtin_tools | {tool.name for tool in mcp_tools}

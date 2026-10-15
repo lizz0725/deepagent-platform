@@ -173,6 +173,8 @@ class AgentRuntimeManager:
         record = await self.repository.get_agent(agent_id, version, published_only=version is None)
         if not record:
             raise KeyError("智能体不存在或未发布")
+        if not await self.repository.can_access_agent(user_id, agent_id):
+            raise PermissionError("当前用户没有使用此智能体的权限")
         workspace = self.workspace_for_user(user_id)
         runtime_key = f"{user_id}:{agent_id}:v{record['version']}"
         if not refresh and runtime_key in self._cache:

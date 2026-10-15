@@ -12,7 +12,7 @@ import zipfile
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from dotenv import load_dotenv
@@ -145,6 +145,7 @@ class PermissionGroupWriteRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     description: str = Field(default="", max_length=500)
     enabled: bool = True
+    group_type: Literal["capability", "agent_access"] = "capability"
     # Direct user grants coexist with group grants inherited from departments
     # and roles. Omission preserves current direct memberships.
     user_ids: list[UUID] | None = None
@@ -152,6 +153,7 @@ class PermissionGroupWriteRequest(BaseModel):
     department_ids: list[UUID] = Field(default_factory=list)
     skill_ids: list[UUID] = Field(default_factory=list)
     mcp_tools: list[McpToolGrant] = Field(default_factory=list)
+    agent_ids: list[UUID] = Field(default_factory=list)
 
     @field_validator("name")
     @classmethod
@@ -160,7 +162,7 @@ class PermissionGroupWriteRequest(BaseModel):
             raise ValueError("权限组名称不能为空")
         return value.strip()
 
-    @field_validator("user_ids", "skill_ids")
+    @field_validator("user_ids", "skill_ids", "agent_ids")
     @classmethod
     def unique_ids(cls, values: list[UUID] | None) -> list[UUID] | None:
         return list(dict.fromkeys(values)) if values is not None else None
@@ -355,11 +357,13 @@ async def admin_logout(response: Response, session: str | None = Cookie(default=
 
 @app.get("/api/agents")
 async def list_user_agents(user=Depends(_current_user)):
-    return {"items": await app.state.runtime.repository.list_agents(public=True)}
+    return {"items": await app.state.runtime.repository.list_user_agents(user["id"])}
 
 
 @app.get("/api/agents/{agent_id}")
 async def get_user_agent(agent_id: str, user=Depends(_current_user)):
+    if not await app.state.runtime.repository.can_access_agent(user["id"], agent_id):
+        raise HTTPException(status_code=404, detail="智能体不存在或无权访问")
     record = await app.state.runtime.repository.get_agent(agent_id, published_only=True)
     if not record:
         raise HTTPException(status_code=404, detail="智能体不存在或已下线")
@@ -370,7 +374,7 @@ async def get_user_agent(agent_id: str, user=Depends(_current_user)):
 async def refresh_user_agent(agent_id: str, user=Depends(_current_user)):
     try:
         handle = await app.state.runtime.agents.refresh(agent_id, user_id=user["id"])
-    except (KeyError, RuntimeError, ValueError) as exc:
+    except (KeyError, RuntimeError, ValueError, PermissionError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"agent_id": agent_id, "version": handle.version, "runtime_key": handle.runtime_key, "health": handle.health}
 
@@ -657,6 +661,7 @@ async def admin_permission_groups(admin=Depends(_current_admin)):
         "users": await repository.list_app_users(),
         "roles": await repository.list_roles(),
         "departments": await repository.list_departments(),
+        "agents": await repository.list_agents(),
         "skills": await repository.list_skills(),
         "mcps": await repository.list_mcps(),
     }
@@ -672,6 +677,8 @@ async def create_admin_permission_group(request: PermissionGroupWriteRequest, ad
         from psycopg import IntegrityError
         if isinstance(exc, IntegrityError):
             raise HTTPException(status_code=409, detail="权限组名称或关联资源无效/重复") from exc
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         raise
 
 
@@ -687,6 +694,8 @@ async def update_admin_permission_group(group_id: UUID, request: PermissionGroup
         from psycopg import IntegrityError
         if isinstance(exc, IntegrityError):
             raise HTTPException(status_code=409, detail="权限组名称或关联资源无效/重复") from exc
+        if isinstance(exc, ValueError):
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         raise
 
 
@@ -895,14 +904,18 @@ async def conversations(user=Depends(_current_user)):
         # safely, so keep them out of the new locked-agent history list.
         result = await conn.execute("SELECT thread_id, title, agent_id, agent_version, runtime_key, created_at, updated_at FROM app_conversations WHERE user_id=%s AND agent_id IS NOT NULL AND agent_version IS NOT NULL ORDER BY updated_at DESC", (user["id"],))
         rows = await result.fetchall()
-    return [{"thread_id": row[0], "title": row[1], "agent_id": str(row[2]) if row[2] else None, "agent_version": row[3], "runtime_key": row[4], "created_at": row[5], "updated_at": row[6]} for row in rows]
+    visible = []
+    for row in rows:
+        if await app.state.runtime.repository.can_access_agent(user["id"], str(row[2])):
+            visible.append({"thread_id": row[0], "title": row[1], "agent_id": str(row[2]), "agent_version": row[3], "runtime_key": row[4], "created_at": row[5], "updated_at": row[6]})
+    return visible
 
 
 @app.post("/api/conversations")
 async def new_conversation(request: NewConversationRequest, user=Depends(_current_user)):
     try:
         handle = await app.state.runtime.agents.get(request.agent_id, user_id=user["id"])
-    except (KeyError, RuntimeError) as exc:
+    except (KeyError, RuntimeError, PermissionError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     thread_id = f"{user['id']}-{uuid4()}"
     title = request.title or "新会话"

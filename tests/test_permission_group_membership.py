@@ -42,6 +42,8 @@ class _Connection:
         self.statements.append((normalized, params))
         if normalized == "SELECT 1 FROM permission_groups WHERE id=%s":
             return _Result((1,))
+        if normalized == "SELECT group_type FROM permission_groups WHERE id=%s FOR UPDATE":
+            return _Result(("capability",))
         if normalized == "SELECT 1 FROM app_users WHERE id=%s":
             return _Result((1,) if self.user_exists else None)
         if normalized == "SELECT department_id FROM app_users WHERE id=%s":
@@ -147,6 +149,25 @@ class PermissionGroupMembershipTests(unittest.TestCase):
             self.assertIn("FROM role_permission_groups", query)
             self.assertIn("platform_departments d ON d.id=dpg.department_id AND d.enabled=true", query)
             self.assertIn("platform_roles r ON r.id=rpg.role_id AND r.enabled=true", query)
+
+    def test_agent_access_uses_public_policy_or_enabled_group_union(self):
+        class AccessConnection(_Connection):
+            async def execute(self, query, params=()):
+                normalized = " ".join(query.split())
+                self.statements.append((normalized, params))
+                return _Result((True,))
+
+        connection = AccessConnection()
+        repository = self.repository(connection)
+        allowed = self.run_async(repository.can_access_agent(str(uuid4()), str(uuid4())))
+
+        self.assertTrue(allowed)
+        query = connection.statements[0][0]
+        self.assertIn("a.access_mode='public'", query)
+        self.assertIn("g.enabled=true AND g.group_type='agent_access'", query)
+        self.assertIn("FROM user_permission_groups", query)
+        self.assertIn("FROM department_permission_groups", query)
+        self.assertIn("FROM role_permission_groups", query)
 
     def test_user_organization_saves_one_department_and_deduplicated_roles(self):
         user_id, department_id, role_id = uuid4(), uuid4(), uuid4()

@@ -93,6 +93,7 @@ class PlatformRepository:
                     description TEXT NOT NULL DEFAULT '',
                     model_id UUID NOT NULL REFERENCES platform_models(id),
                     config JSONB NOT NULL,
+                    access_mode TEXT NOT NULL DEFAULT 'public',
                     status TEXT NOT NULL DEFAULT 'draft',
                     version INTEGER NOT NULL DEFAULT 1,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -117,9 +118,18 @@ class PlatformRepository:
                     id UUID PRIMARY KEY,
                     name TEXT UNIQUE NOT NULL,
                     description TEXT NOT NULL DEFAULT '',
+                    group_type TEXT NOT NULL DEFAULT 'capability',
                     enabled BOOLEAN NOT NULL DEFAULT true,
                     created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
                     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+                );
+                ALTER TABLE platform_agents ADD COLUMN IF NOT EXISTS access_mode TEXT NOT NULL DEFAULT 'public';
+                ALTER TABLE permission_groups ADD COLUMN IF NOT EXISTS group_type TEXT NOT NULL DEFAULT 'capability';
+                CREATE TABLE IF NOT EXISTS agent_access_groups (
+                    agent_id UUID NOT NULL REFERENCES platform_agents(id) ON DELETE CASCADE,
+                    group_id UUID NOT NULL REFERENCES permission_groups(id) ON DELETE CASCADE,
+                    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                    PRIMARY KEY (agent_id, group_id)
                 );
                 CREATE TABLE IF NOT EXISTS platform_departments (
                     id UUID PRIMARY KEY,
@@ -489,6 +499,7 @@ class PlatformRepository:
             "created_at": row[8],
             "updated_at": row[9],
             "published_at": row[10],
+            "access_mode": row[11] if len(row) > 11 else "public",
         }
 
     async def list_agents(self, *, public: bool = False) -> list[dict[str, Any]]:
@@ -496,7 +507,7 @@ class PlatformRepository:
             rows = await conn.execute(
                 """
                 SELECT id, name, icon, description, model_id, config, status, version,
-                       created_at, updated_at, published_at
+                       created_at, updated_at, published_at, access_mode
                 FROM platform_agents
                 WHERE (%s = false OR status = 'published')
                 ORDER BY updated_at DESC
@@ -504,21 +515,93 @@ class PlatformRepository:
                 (public,),
             )
             items = [self._agent_row(row) for row in await rows.fetchall()]
+            await self._attach_agent_access_groups(conn, items)
         return [public_agent(item) for item in items] if public else items
+
+    async def _attach_agent_access_groups(self, conn, agents: list[dict[str, Any]]) -> None:
+        if not agents:
+            return
+        result = await conn.execute(
+            "SELECT agent_id, group_id FROM agent_access_groups WHERE agent_id=ANY(%s) ORDER BY agent_id, group_id",
+            ([UUID(agent["id"]) for agent in agents],),
+        )
+        groups: dict[str, list[str]] = {agent["id"]: [] for agent in agents}
+        for agent_id, group_id in await result.fetchall():
+            groups[str(agent_id)].append(str(group_id))
+        for agent in agents:
+            agent["access_group_ids"] = groups[agent["id"]]
+
+    async def list_user_agents(self, user_id: str) -> list[dict[str, Any]]:
+        """List published agents visible to this user through public or group access."""
+        async with self.pool.connection() as conn:
+            rows = await conn.execute(
+                """
+                SELECT a.id, a.name, a.icon, a.description, a.model_id, a.config,
+                       a.status, a.version, a.created_at, a.updated_at, a.published_at, a.access_mode
+                FROM platform_agents a
+                WHERE a.status='published' AND (
+                    a.access_mode='public' OR EXISTS (
+                        SELECT 1 FROM agent_access_groups aag
+                        JOIN permission_groups g ON g.id=aag.group_id
+                        WHERE aag.agent_id=a.id AND g.enabled=true AND g.group_type='agent_access'
+                          AND g.id IN (
+                            SELECT group_id FROM user_permission_groups WHERE user_id=%s UNION
+                            SELECT dpg.group_id FROM department_permission_groups dpg
+                              JOIN app_users u ON u.department_id=dpg.department_id
+                              JOIN platform_departments d ON d.id=dpg.department_id AND d.enabled=true
+                              WHERE u.id=%s UNION
+                            SELECT rpg.group_id FROM role_permission_groups rpg
+                              JOIN app_user_roles ur ON ur.role_id=rpg.role_id
+                              JOIN platform_roles r ON r.id=rpg.role_id AND r.enabled=true
+                              WHERE ur.user_id=%s
+                          )
+                    )
+                ) ORDER BY a.updated_at DESC
+                """,
+                (user_id, user_id, user_id),
+            )
+            return [public_agent(self._agent_row(row)) for row in await rows.fetchall()]
+
+    async def can_access_agent(self, user_id: str, agent_id: str) -> bool:
+        """Check current access policy; group membership is a union across sources."""
+        async with self.pool.connection() as conn:
+            result = await conn.execute(
+                """
+                SELECT a.access_mode='public' OR EXISTS (
+                    SELECT 1 FROM agent_access_groups aag
+                    JOIN permission_groups g ON g.id=aag.group_id
+                    WHERE aag.agent_id=a.id AND g.enabled=true AND g.group_type='agent_access'
+                      AND g.id IN (
+                        SELECT group_id FROM user_permission_groups WHERE user_id=%s UNION
+                        SELECT dpg.group_id FROM department_permission_groups dpg
+                          JOIN app_users u ON u.department_id=dpg.department_id
+                          JOIN platform_departments d ON d.id=dpg.department_id AND d.enabled=true
+                          WHERE u.id=%s UNION
+                        SELECT rpg.group_id FROM role_permission_groups rpg
+                          JOIN app_user_roles ur ON ur.role_id=rpg.role_id
+                          JOIN platform_roles r ON r.id=rpg.role_id AND r.enabled=true
+                          WHERE ur.user_id=%s
+                      )
+                ) FROM platform_agents a WHERE a.id=%s
+                """,
+                (user_id, user_id, user_id, agent_id),
+            )
+            row = await result.fetchone()
+        return bool(row and row[0])
 
     async def get_agent(self, agent_id: str, version: int | None = None, *, published_only: bool = False) -> dict[str, Any] | None:
         if version is not None:
             query = """
-                SELECT agent_id, name, icon, description, model_id, config, status,
-                       version, created_at, updated_at, published_at
-                FROM platform_agent_versions
-                WHERE agent_id = %s AND version = %s
+                SELECT v.agent_id, v.name, v.icon, v.description, v.model_id, v.config, v.status,
+                       v.version, v.created_at, v.updated_at, v.published_at, a.access_mode
+                FROM platform_agent_versions v JOIN platform_agents a ON a.id=v.agent_id
+                WHERE v.agent_id = %s AND v.version = %s
             """
             params: list[Any] = [agent_id, version]
         else:
             query = """
                 SELECT id, name, icon, description, model_id, config, status, version,
-                       created_at, updated_at, published_at
+                       created_at, updated_at, published_at, access_mode
                 FROM platform_agents WHERE id = %s
             """
             params = [agent_id]
@@ -527,12 +610,26 @@ class PlatformRepository:
         async with self.pool.connection() as conn:
             row = await conn.execute(query, params)
             value = await row.fetchone()
-        return self._agent_row(value) if value else None
+            if not value:
+                return None
+            agent = self._agent_row(value)
+            await self._attach_agent_access_groups(conn, [agent])
+        return agent
 
     async def save_agent(self, request: AgentWriteRequest, agent_id: str | None = None) -> dict[str, Any]:
         config = request.to_config(agent_id)
         new_id = UUID(agent_id) if agent_id else uuid4()
+        access_group_ids = list(dict.fromkeys(UUID(value) for value in request.access_group_ids))
+        if request.access_mode == "public" and access_group_ids:
+            raise ValueError("公开智能体不能关联访问权限组")
         async with self.pool.connection() as conn:
+            if access_group_ids:
+                groups = await conn.execute(
+                    "SELECT id FROM permission_groups WHERE id=ANY(%s) AND group_type='agent_access' AND enabled=true",
+                    (access_group_ids,),
+                )
+                if {row[0] for row in await groups.fetchall()} != set(access_group_ids):
+                    raise ValueError("只能关联已启用的智能体访问组")
             if agent_id:
                 current_result = await conn.execute(
                     "SELECT version FROM platform_agents WHERE id = %s FOR UPDATE",
@@ -547,10 +644,11 @@ class PlatformRepository:
                 await conn.execute(
                     """
                     UPDATE platform_agents SET name=%s, icon=%s, description=%s, model_id=%s,
+                        access_mode=%s,
                         config=%s, status='draft', version=version+1, updated_at=now(), published_at=NULL
                     WHERE id=%s
                     """,
-                    (config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json")), new_id),
+                    (config.name, config.icon, config.description, UUID(config.model_id), request.access_mode, _json(config.model_dump(mode="json")), new_id),
                 )
                 await conn.execute(
                     """
@@ -565,10 +663,10 @@ class PlatformRepository:
                 await conn.execute(
                     """
                     INSERT INTO platform_agents
-                        (id, name, icon, description, model_id, config, status, version)
-                    VALUES (%s,%s,%s,%s,%s,%s,'draft',1)
+                        (id, name, icon, description, model_id, config, status, version, access_mode)
+                    VALUES (%s,%s,%s,%s,%s,%s,'draft',1,%s)
                     """,
-                    (new_id, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json"))),
+                    (new_id, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json")), request.access_mode),
                 )
                 await conn.execute(
                     """
@@ -578,6 +676,9 @@ class PlatformRepository:
                     """,
                     (new_id, next_version, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json"))),
                 )
+            await conn.execute("DELETE FROM agent_access_groups WHERE agent_id=%s", (new_id,))
+            for group_id in access_group_ids:
+                await conn.execute("INSERT INTO agent_access_groups(agent_id,group_id) VALUES (%s,%s)", (new_id, group_id))
             await conn.commit()
         result = await self.get_agent(str(new_id))
         assert result
@@ -954,7 +1055,7 @@ class PlatformRepository:
     async def list_permission_groups(self) -> list[dict[str, Any]]:
         async with self.pool.connection() as conn:
             groups_result = await conn.execute(
-                "SELECT id, name, description, enabled, created_at, updated_at "
+                "SELECT id, name, description, enabled, created_at, updated_at, group_type "
                 "FROM permission_groups ORDER BY name"
             )
             groups = await groups_result.fetchall()
@@ -981,14 +1082,20 @@ class PlatformRepository:
                     "SELECT mcp_id, tool_key FROM group_mcp_tools WHERE group_id=%s ORDER BY mcp_id, tool_key",
                     (group_id,),
                 )
+                agents = await conn.execute(
+                    "SELECT agent_id FROM agent_access_groups WHERE group_id=%s ORDER BY agent_id",
+                    (group_id,),
+                )
                 items.append({
                     "id": str(group_id), "name": row[1], "description": row[2],
                     "enabled": row[3], "created_at": row[4], "updated_at": row[5],
+                    "group_type": row[6],
                     "user_ids": [str(item[0]) for item in await users.fetchall()],
                     "role_ids": [str(item[0]) for item in await roles.fetchall()],
                     "department_ids": [str(item[0]) for item in await departments.fetchall()],
                     "skill_ids": [str(item[0]) for item in await skills.fetchall()],
                     "mcp_tools": [{"mcp_id": str(item[0]), "tool_key": item[1]} for item in await mcp_tools.fetchall()],
+                    "agent_ids": [str(item[0]) for item in await agents.fetchall()],
                 })
         return items
 
@@ -1006,16 +1113,29 @@ class PlatformRepository:
             for item in payload.get("mcp_tools", [])
             if item.get("mcp_id") and item.get("tool_key")
         })
+        group_type = payload.get("group_type", "capability")
+        if group_type not in {"capability", "agent_access"}:
+            raise ValueError("无效的权限组类型")
+        agent_ids = list(dict.fromkeys(as_uuid(value) for value in payload.get("agent_ids", [])))
+        if group_type == "capability" and agent_ids:
+            raise ValueError("能力组不能关联智能体")
+        if group_type == "agent_access" and (skill_ids or mcp_tools):
+            raise ValueError("智能体访问组不能授权 Skill 或 MCP 工具")
         async with self.pool.connection() as conn:
             if group_id:
-                existing = await conn.execute("SELECT 1 FROM permission_groups WHERE id=%s", (target,))
-                if not await existing.fetchone():
+                existing = await conn.execute("SELECT group_type FROM permission_groups WHERE id=%s FOR UPDATE", (target,))
+                existing_row = await existing.fetchone()
+                if not existing_row:
                     raise KeyError("权限组不存在")
+                if "group_type" not in payload:
+                    group_type = existing_row[0]
+                if existing_row[0] != group_type:
+                    raise ValueError("权限组类型创建后不可更改")
             await conn.execute(
-                "INSERT INTO permission_groups (id,name,description,enabled) VALUES (%s,%s,%s,%s) "
+                "INSERT INTO permission_groups (id,name,description,enabled,group_type) VALUES (%s,%s,%s,%s,%s) "
                 "ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description, "
                 "enabled=EXCLUDED.enabled, updated_at=now()",
-                (target, payload["name"].strip(), payload.get("description", "").strip(), payload.get("enabled", True)),
+                (target, payload["name"].strip(), payload.get("description", "").strip(), payload.get("enabled", True), group_type),
             )
             if "user_ids" in payload and payload["user_ids"] is not None:
                 await conn.execute("DELETE FROM user_permission_groups WHERE group_id=%s", (target,))
@@ -1035,6 +1155,23 @@ class PlatformRepository:
                         await conn.execute(f"INSERT INTO {table}({column},group_id) VALUES (%s,%s)", (value, target))
             for table in ("group_skills", "group_mcp_tools"):
                 await conn.execute(f"DELETE FROM {table} WHERE group_id=%s", (target,))
+            if "agent_ids" in payload or group_type == "capability":
+                if agent_ids:
+                    found_result = await conn.execute(
+                        "SELECT id FROM platform_agents WHERE id=ANY(%s) AND status='published'",
+                        (agent_ids,),
+                    )
+                    if {row[0] for row in await found_result.fetchall()} != set(agent_ids):
+                        raise KeyError("只能关联已发布的智能体")
+                if agent_ids:
+                    valid_groups = await conn.execute(
+                        "SELECT id FROM permission_groups WHERE id=%s AND group_type='agent_access'", (target,)
+                    )
+                    if not await valid_groups.fetchone():
+                        raise ValueError("只有智能体访问组可以关联智能体")
+                await conn.execute("DELETE FROM agent_access_groups WHERE group_id=%s", (target,))
+                for agent_id in agent_ids:
+                    await conn.execute("INSERT INTO agent_access_groups(agent_id,group_id) VALUES (%s,%s)", (agent_id, target))
             for skill_id in skill_ids:
                 await conn.execute("INSERT INTO group_skills(group_id,skill_id) VALUES (%s,%s)", (target, skill_id))
             for mcp_id, tool_key in mcp_tools:
@@ -1090,7 +1227,7 @@ class PlatformRepository:
                 "SELECT rpg.group_id FROM role_permission_groups rpg "
                 "JOIN app_user_roles ur ON ur.role_id=rpg.role_id "
                 "JOIN platform_roles r ON r.id=rpg.role_id AND r.enabled=true WHERE ur.user_id=%s"
-                ") AND g.enabled=true", (user_id, user_id, user_id)
+                ") AND g.enabled=true AND g.group_type='capability'", (user_id, user_id, user_id)
             )
             mcp_tools = await conn.execute(
                 "SELECT DISTINCT mt.mcp_id, mt.tool_key FROM group_mcp_tools mt "
@@ -1103,7 +1240,7 @@ class PlatformRepository:
                 "SELECT rpg.group_id FROM role_permission_groups rpg "
                 "JOIN app_user_roles ur ON ur.role_id=rpg.role_id "
                 "JOIN platform_roles r ON r.id=rpg.role_id AND r.enabled=true WHERE ur.user_id=%s"
-                ") AND g.enabled=true", (user_id, user_id, user_id)
+                ") AND g.enabled=true AND g.group_type='capability'", (user_id, user_id, user_id)
             )
             return {
                 "skill_ids": {str(row[0]) for row in await skills.fetchall()},

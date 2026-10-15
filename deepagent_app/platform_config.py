@@ -262,6 +262,8 @@ class AgentWriteRequest(BaseModel):
     tool_policies: dict[str, ToolPolicy] = Field(default_factory=default_agent_tool_policies)
     subagents: list[dict[str, Any]] = Field(default_factory=list)
     memory_paths: list[str] = Field(default_factory=list)
+    access_mode: Literal["public", "restricted"] = "public"
+    access_group_ids: list[str] = Field(default_factory=list)
     expected_version: int | None = None
 
     def to_config(self, agent_id: str | None = None) -> AgentConfig:

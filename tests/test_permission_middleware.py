@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import unittest
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from langchain_core.messages import ToolMessage
 
 from deepagent_app.agent_runtime import CapabilityAuthorizationMiddleware
+from deepagent_app.agent_runtime import AgentRuntimeManager
 
 
 class Request:
@@ -65,6 +67,21 @@ class PermissionMiddlewareTests(unittest.TestCase):
         result = middleware.wrap_tool_call(request, lambda _request: "executed")
 
         self.assertEqual(result, "executed")
+
+
+class AgentAccessPolicyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_runtime_denies_restricted_agent_before_building_or_returning_cached_handle(self):
+        manager = object.__new__(AgentRuntimeManager)
+        manager.repository = SimpleNamespace(
+            get_agent=AsyncMock(return_value={"id": "agent-1", "version": 2}),
+            can_access_agent=AsyncMock(return_value=False),
+        )
+        manager._cache = {"user-1:agent-1:v2": object()}
+
+        with self.assertRaisesRegex(PermissionError, "没有使用此智能体的权限"):
+            await manager.get("agent-1", user_id="user-1")
+
+        manager.repository.can_access_agent.assert_awaited_once_with("user-1", "agent-1")
 
 
 if __name__ == "__main__":

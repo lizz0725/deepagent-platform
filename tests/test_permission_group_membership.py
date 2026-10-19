@@ -56,6 +56,8 @@ class _Connection:
             return _Result(many=self.published_agents)
         if normalized == "SELECT id FROM permission_groups WHERE id=%s AND group_type='agent_access'":
             return _Result((1,) if self.existing_group_type == "agent_access" else None)
+        if normalized in {"SELECT 1 FROM platform_roles WHERE id=%s FOR UPDATE", "SELECT 1 FROM platform_departments WHERE id=%s FOR UPDATE"}:
+            return _Result((1,) if self.user_exists else None)
         if normalized == "SELECT 1 FROM app_users WHERE id=%s":
             return _Result((1,) if self.user_exists else None)
         if normalized == "SELECT department_id FROM app_users WHERE id=%s":
@@ -66,7 +68,7 @@ class _Connection:
             return _Result(many=self.enabled_roles)
         if normalized == "SELECT role_id FROM app_user_roles WHERE user_id=%s":
             return _Result(many=self.current_roles)
-        if normalized == "SELECT id FROM permission_groups WHERE id = ANY(%s)":
+        if normalized in {"SELECT id FROM permission_groups WHERE id = ANY(%s)", "SELECT id FROM permission_groups WHERE id=ANY(%s)"}:
             return _Result(many=self.group_rows)
         if normalized.startswith("SELECT DISTINCT gs.skill_id"):
             return _Result(many=self.skill_rows)
@@ -139,6 +141,52 @@ class PermissionGroupMembershipTests(unittest.TestCase):
 
         self.assertFalse(any(query.startswith("DELETE FROM user_permission_groups") for query, _ in connection.statements))
         self.assertFalse(connection.committed)
+
+    def test_organization_assignment_only_replaces_links_and_deduplicates(self):
+        for kind, table, column in (("roles", "role_permission_groups", "role_id"),
+                                    ("departments", "department_permission_groups", "department_id")):
+            with self.subTest(kind=kind):
+                subject, group = uuid4(), uuid4()
+                connection = _Connection(group_rows=[(group,)])
+                result = self.run_async(self.repository(connection).set_organization_permission_groups(
+                    kind, str(subject), [str(group), str(group)]
+                ))
+                self.assertEqual(result, [str(group)])
+                writes = [query for query, _ in connection.statements if query.startswith(("DELETE", "INSERT", "UPDATE"))]
+                self.assertEqual(writes, [f"DELETE FROM {table} WHERE {column}=%s",
+                                          f"INSERT INTO {table}({column},group_id) VALUES (%s,%s)"])
+                self.assertTrue(connection.committed)
+
+    def test_organization_assignment_can_remove_all_links(self):
+        connection = _Connection()
+        result = self.run_async(self.repository(connection).set_organization_permission_groups(
+            "departments", str(uuid4()), []
+        ))
+        self.assertEqual(result, [])
+        self.assertTrue(connection.committed)
+        self.assertFalse(any(query.startswith("INSERT") for query, _ in connection.statements))
+
+    def test_organization_assignment_validates_before_deleting_links(self):
+        for kind in ("roles", "departments"):
+            for exists in (True, False):
+                with self.subTest(kind=kind, exists=exists):
+                    connection = _Connection(user_exists=exists)
+                    with self.assertRaises(KeyError):
+                        self.run_async(self.repository(connection).set_organization_permission_groups(
+                            kind, str(uuid4()), [str(uuid4())]
+                        ))
+                    self.assertFalse(connection.committed)
+                    self.assertFalse(any(query.startswith("DELETE") for query, _ in connection.statements))
+
+    def test_resource_save_preserves_all_assignment_sources(self):
+        group_id = uuid4()
+        connection = _Connection()
+        repository = self.repository(connection)
+        repository.list_permission_groups = AsyncMock(return_value=[{"id": str(group_id)}])
+        self.run_async(repository.save_permission_group({"name": "Resources", "skill_ids": [], "mcp_tools": []}, str(group_id)))
+        self.assertFalse(any(query.startswith("DELETE FROM " + table) for query, _ in connection.statements
+                             for table in ("user_permission_groups", "role_permission_groups", "department_permission_groups")))
+        self.assertTrue(connection.committed)
 
     def test_effective_permissions_unions_and_deduplicates_all_grant_sources(self):
         skill_id, mcp_id = uuid4(), uuid4()

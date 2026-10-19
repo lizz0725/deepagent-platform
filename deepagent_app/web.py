@@ -720,6 +720,31 @@ async def update_admin_user_permission_groups(
         raise
 
 
+async def _update_organization_permission_groups(kind: str, subject_id: UUID, request: UserPermissionGroupsRequest):
+    try:
+        group_ids = await app.state.runtime.repository.set_organization_permission_groups(
+            kind, str(subject_id), [str(group_id) for group_id in request.group_ids]
+        )
+        app.state.runtime.agents.invalidate_all()
+        return {"subject_id": str(subject_id), "group_ids": group_ids}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.put("/api/admin/roles/{role_id}/permission-groups")
+async def update_admin_role_permission_groups(
+    role_id: UUID, request: UserPermissionGroupsRequest, admin=Depends(_current_admin),
+):
+    return await _update_organization_permission_groups("roles", role_id, request)
+
+
+@app.put("/api/admin/departments/{department_id}/permission-groups")
+async def update_admin_department_permission_groups(
+    department_id: UUID, request: UserPermissionGroupsRequest, admin=Depends(_current_admin),
+):
+    return await _update_organization_permission_groups("departments", department_id, request)
+
+
 @app.delete("/api/admin/permission-groups/{group_id}")
 async def delete_admin_permission_group(group_id: UUID, admin=Depends(_current_admin)):
     try:

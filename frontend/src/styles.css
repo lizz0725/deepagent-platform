@@ -588,3 +588,39 @@
 .user-organization-modal .organization-footer { flex-wrap: wrap; gap: 14px; padding-top: 16px; border-color: #e8ecf3; }
 .user-organization-modal .organization-footer > .muted { flex: 1 1 220px; color: #8591a6; font-size: 11px; line-height: 1.6; }
 .user-organization-modal .organization-footer-actions { display: flex; justify-content: flex-end; gap: 8px; margin-left: auto; }
+
+.authorization-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
+.authorization-heading h2 { margin: 7px 0; font-size: 22px; }
+.authorization-heading p { margin: 0; color: #7a89a2; font-size: 12px; line-height: 1.7; }
+.authorization-surface { padding: 8px 20px 16px; border: 1px solid #e2e7f1; border-radius: 14px; background: #fff; }
+.authorization-toolbar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin: 4px 0 18px; }
+.authorization-toolbar .ant-input-affix-wrapper { width: 240px; }
+.authorization-toolbar .ant-select { min-width: 220px; }
+.authorization-toolbar > span:last-child { margin-left: auto; color: #8a96aa; font-size: 12px; }
+.authorization-subject { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.authorization-subject-icon { display: grid; place-items: center; flex-shrink: 0; width: 32px; height: 32px; color: #7275cf; background: #f2f2fc; border-radius: 9px; }
+.authorization-subject strong { display: block; overflow-wrap: anywhere; color: #34415a; font-size: 12px; }
+.authorization-subject small, .authorization-inherited small { display: block; color: #8a96aa; font-size: 11px; line-height: 1.6; margin-top: 3px; }
+.authorization-tags { display: flex; flex-wrap: wrap; gap: 6px; }
+.authorization-tags .ant-tag { margin: 0; color: #64708b; border-color: #e6eaf3; background: #f5f6fb; white-space: normal; overflow-wrap: anywhere; }
+.authorization-inherited { display: grid; gap: 10px; color: #64708b; font-size: 12px; }
+.authorization-muted { color: #99a3b5; font-size: 12px; }
+.authorization-drawer .ant-drawer-body { padding: 24px; }
+.authorization-edit-identity { display: grid; gap: 7px; padding: 16px; background: #f7f8fc; border: 1px solid #e8ecf3; border-radius: 10px; }
+.authorization-edit-identity strong { color: #34415a; overflow-wrap: anywhere; }
+.authorization-edit-identity span, .authorization-edit-section > p { color: #8591a6; font-size: 12px; line-height: 1.7; }
+.authorization-edit-section { margin-top: 24px; }
+.authorization-edit-section h3 { display: flex; align-items: center; justify-content: space-between; color: #46536d; font-size: 14px; }
+.authorization-edit-section h3 small { color: #8a96aa; font-size: 11px; font-weight: 400; }
+.authorization-group-options { display: grid; gap: 8px; }
+.authorization-group-options .ant-checkbox-wrapper { margin: 0; padding: 12px; align-items: flex-start; background: #fafbfe; border: 1px solid #e8ecf3; border-radius: 8px; }
+.authorization-group-options strong { display: block; font-size: 12px; font-weight: 500; overflow-wrap: anywhere; }
+.authorization-group-options small { display: block; margin-top: 3px; color: #8a96aa; font-size: 11px; }
+.authorization-drawer-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.authorization-source-links { display: flex; gap: 10px; margin-top: 12px; }
+.authorization-source-links .ant-btn { padding-inline: 0; font-size: 12px; }
+@media (max-width: 640px) {
+  .authorization-heading { align-items: flex-start; flex-direction: column; }
+  .authorization-surface { padding: 8px 12px 12px; }
+  .authorization-toolbar .ant-input-affix-wrapper, .authorization-toolbar .ant-select { width: 100%; min-width: 0; }
+}

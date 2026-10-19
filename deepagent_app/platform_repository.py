@@ -1207,6 +1207,40 @@ class PlatformRepository:
             await conn.commit()
         return [str(group_id) for group_id in groups]
 
+    async def set_organization_permission_groups(
+        self, kind: str, subject_id: str, group_ids: list[str]
+    ) -> list[str]:
+        """Replace role/department grants without modifying group resources."""
+        tables = {
+            "roles": ("platform_roles", "role_permission_groups", "role_id"),
+            "departments": ("platform_departments", "department_permission_groups", "department_id"),
+        }
+        if kind not in tables:
+            raise ValueError("无效的授权对象类型")
+        resource_table, link_table, column = tables[kind]
+        subject = UUID(subject_id)
+        groups = list(dict.fromkeys(UUID(group_id) for group_id in group_ids))
+        async with self.pool.connection() as conn:
+            result = await conn.execute(
+                f"SELECT 1 FROM {resource_table} WHERE id=%s FOR UPDATE", (subject,)
+            )
+            if not await result.fetchone():
+                raise KeyError("角色或部门不存在")
+            if groups:
+                result = await conn.execute(
+                    "SELECT id FROM permission_groups WHERE id=ANY(%s)", (groups,)
+                )
+                if {row[0] for row in await result.fetchall()} != set(groups):
+                    raise KeyError("权限组不存在")
+            await conn.execute(f"DELETE FROM {link_table} WHERE {column}=%s", (subject,))
+            for group in groups:
+                await conn.execute(
+                    f"INSERT INTO {link_table}({column},group_id) VALUES (%s,%s)",
+                    (subject, group),
+                )
+            await conn.commit()
+        return [str(group) for group in groups]
+
     async def delete_permission_group(self, group_id: str) -> None:
         async with self.pool.connection() as conn:
             result = await conn.execute("DELETE FROM permission_groups WHERE id=%s", (group_id,))

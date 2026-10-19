@@ -489,13 +489,18 @@
 .permission-selection-head > .ghost-button { flex: 0 0 auto; }
 .empty-selection { display: grid; gap: 5px; padding: 15px 16px; color: #697791; background: #f8f9fc; border: 1px dashed #d6deeb; border-radius: 10px; font-size: 12px; }
 .empty-selection strong { color: #526174; font-size: 12px; }
-.selected-resource-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap: 10px; }
+.form-card:has(.selected-resource-grid) { container-type: inline-size; }
+.selected-resource-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+@container (max-width: 620px) { .selected-resource-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@container (max-width: 460px) { .selected-resource-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@container (max-width: 280px) { .selected-resource-grid { grid-template-columns: minmax(0, 1fr); } }
 .permission-grant-card.selected-resource-card { grid-template-columns: minmax(0, 1fr) auto auto; min-height: 0; }
 .selected-resource-card .permission-grant-copy > p { min-height: 0; }
 .permission-grant-copy > small { display: block; margin-top: 6px; color: #8995a8; font-size: 10px; }
 .selected-resource-card.compact { grid-template-columns: 28px minmax(0, 1fr) auto; align-items: center; min-height: 74px; }
 .selected-resource-card.compact .permission-grant-copy > p { display: -webkit-box; min-height: 0; -webkit-line-clamp: 2; }
-.selected-resource-card.agent-selected-resource { position: relative; grid-template-columns: 28px minmax(0, 1fr); align-items: center; min-height: 64px; padding: 12px 42px 12px 14px; }
+.selected-resource-card.agent-selected-resource { position: relative; display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: 8px; min-width: 0; min-height: 0; padding: 12px; background: #fafbfe; border: 1px solid #e8ecf3; border-radius: 10px; }
+.agent-selected-resource .permission-grant-copy > strong { font-size: 12px; }
 .agent-selected-resource .permission-grant-copy > small { margin-top: 3px; }
 .agent-resource-remove.remove-resource-button { position: absolute; top: 7px; right: 7px; width: 25px; height: 25px; color: #8591a5; background: #f8f9fc; border: 1px solid #e8ecf3; border-radius: 7px; }
 .agent-resource-remove.remove-resource-button:hover { color: #b85b62 !important; background: #fff5f4 !important; border-color: #f0d9d8 !important; }

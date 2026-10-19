@@ -545,3 +545,8 @@
 @media (max-width: 1050px) { .user-access-row { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); } .user-access-groups { grid-column: 1 / -1; } }
 @media (max-width: 640px) { .permission-detail-fields { grid-template-columns: 1fr; } .permission-grant-card { min-height: 86px; padding: 11px; } .permission-selection-head { flex-direction: column; } .permission-selection-head > .ghost-button { width: 100%; } .resource-picker-toolbar { align-items: stretch; flex-direction: column; } .resource-picker-toolbar .search-box { width: 100%; } .resource-picker-modal .modal-footer { align-items: stretch; } .resource-picker-modal .modal-footer > div { width: 100%; } .resource-picker-modal .modal-footer > div > * { flex: 1; } .user-permission-row, .user-access-row { grid-template-columns: minmax(0, 1fr); gap: 8px; } .user-access-groups { grid-column: auto; } }
 
+
+.agent-icon-picker { width: 100%; }
+.agent-icon-option { display: inline-flex; align-items: center; gap: 9px; }
+.agent-icon-option > svg { flex: 0 0 auto; color: #7476cb; }
+.agent-icon > svg, .context-agent > svg, .message-avatar > svg { display: block; flex: 0 0 auto; }

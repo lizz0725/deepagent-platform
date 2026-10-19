@@ -569,3 +569,22 @@
 .agent-access-group-tag.is-disabled { color: #939baa; background: #f1f2f5; border-color: #e4e7ed; }
 .agent-access-empty { margin: 10px 0 0; color: #8390a6; font-size: 11px; line-height: 1.6; }
 @media (max-width: 640px) { .agent-access-policy { grid-template-columns: minmax(0, 1fr); gap: 10px; } }
+
+.user-organization-modal .organization-user { display: flex; align-items: center; gap: 10px; margin: 16px 0 20px; padding: 12px 14px; background: #f7f8fc; border: 1px solid #e8ecf3; border-radius: 10px; }
+.user-organization-modal .organization-user > div:last-child { display: grid; gap: 3px; min-width: 0; }
+.user-organization-modal .organization-user span { color: #8591a6; font-size: 11px; }
+.user-organization-modal .organization-user strong { color: #34415a; font-size: 13px; overflow-wrap: anywhere; }
+.user-organization-modal .organization-form .ant-form-item { margin-bottom: 20px; }
+.user-organization-modal .organization-form .ant-form-item-label > label { color: #63718a; font-size: 12px; font-weight: 600; }
+.user-organization-modal .organization-roles { margin-bottom: 20px; }
+.user-organization-modal .organization-roles-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.user-organization-modal .organization-roles-head > div { display: flex; align-items: center; gap: 8px; }
+.user-organization-modal .organization-roles-head strong { color: #63718a; font-size: 12px; font-weight: 600; }
+.user-organization-modal .organization-roles-head span { color: #8591a6; font-size: 11px; }
+.user-organization-modal .organization-roles-head .ant-btn { display: inline-flex; align-items: center; gap: 5px; }
+.user-organization-modal .organization-role-tags { display: flex; flex-wrap: wrap; gap: 8px; }
+.user-organization-modal .organization-role-tags .ant-tag { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; margin: 0; padding: 4px 10px; color: #596782; background: #f3f5fb; border: 1px solid #e4e9f3; border-radius: 6px; white-space: normal; overflow-wrap: anywhere; }
+.user-organization-modal .organization-role-empty { margin: 0; color: #8591a6; font-size: 12px; }
+.user-organization-modal .organization-footer { flex-wrap: wrap; gap: 14px; padding-top: 16px; border-color: #e8ecf3; }
+.user-organization-modal .organization-footer > .muted { flex: 1 1 220px; color: #8591a6; font-size: 11px; line-height: 1.6; }
+.user-organization-modal .organization-footer-actions { display: flex; justify-content: flex-end; gap: 8px; margin-left: auto; }

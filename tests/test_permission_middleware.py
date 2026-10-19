@@ -10,6 +10,7 @@ from langchain_core.messages import ToolMessage
 
 from deepagent_app.agent_runtime import CapabilityAuthorizationMiddleware
 from deepagent_app.agent_runtime import AgentRuntimeManager
+from deepagent_app.agent_runtime import _mcp_capability_notice
 
 
 class Request:
@@ -67,6 +68,21 @@ class PermissionMiddlewareTests(unittest.TestCase):
         result = middleware.wrap_tool_call(request, lambda _request: "executed")
 
         self.assertEqual(result, "executed")
+
+
+class RuntimeCapabilityNoticeTests(unittest.TestCase):
+    def test_notice_uses_only_tools_attached_to_this_runtime(self):
+        notice = _mcp_capability_notice([SimpleNamespace(name="bing_search")])
+
+        self.assertIn("当前会话已装载并授权", notice)
+        self.assertIn("bing_search", notice)
+        self.assertIn(".mcp.json", notice)
+
+    def test_notice_does_not_claim_mcp_when_no_tools_are_attached(self):
+        notice = _mcp_capability_notice([])
+
+        self.assertIn("未装载 MCP 工具", notice)
+        self.assertNotIn("bing_search", notice)
 
 
 class AgentAccessPolicyTests(unittest.IsolatedAsyncioTestCase):

@@ -47,6 +47,22 @@ class AgentHandle:
     health: dict[str, Any]
 
 
+def _mcp_capability_notice(tools: list[Any]) -> str:
+    """Describe the MCP tools actually attached to this user's runtime."""
+    names = ", ".join(sorted({tool.name for tool in tools}))
+    if names:
+        return (
+            f"当前会话已装载并授权的 MCP 工具：{names}。这些工具由服务端直接注入，"
+            "不会作为文件出现在工作区；找不到 .mcp.json 或项目源码不能证明没有 MCP。"
+            "用户问你是否有 MCP 或联网工具时，以当前工具清单回答，勿沿用旧对话或记忆中的能力判断。"
+            "若用户要求验证实际服务是否可用，再调用相应工具。"
+        )
+    return (
+        "当前会话未装载 MCP 工具。MCP 由服务端注入，不能通过搜索工作区中的 .mcp.json "
+        "判断配置是否存在。"
+    )
+
+
 class MessageTimestampMiddleware(AgentMiddleware):
     """Timestamp new messages without inventing dates for checkpoint history."""
 
@@ -379,7 +395,8 @@ class AgentRuntimeManager:
             "才执行相应工具。\n\n"
             "文件系统约束：普通文件位于当前用户的私有 Workspace，可按工具权限读写；/memories/ 是该用户"
             "持久记忆；/skills/ 只包含当前智能体已启用的 Skill，且始终只读。\n\n"
-            f"{config.system_prompt}"
+            f"{config.system_prompt}\n\n"
+            f"{_mcp_capability_notice(mcp_tools)}"
         )
         agent = create_deep_agent(
             name=config.name,

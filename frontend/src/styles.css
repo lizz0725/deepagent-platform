@@ -550,3 +550,22 @@
 .agent-icon-option { display: inline-flex; align-items: center; gap: 9px; }
 .agent-icon-option > svg { flex: 0 0 auto; color: #7476cb; }
 .agent-icon > svg, .context-agent > svg, .message-avatar > svg { display: block; flex: 0 0 auto; }
+
+.agent-access-policy { display: grid; grid-template-columns: minmax(0, 1fr) minmax(180px, 240px); align-items: center; gap: 10px 20px; margin-bottom: 18px; }
+.agent-access-policy-copy > label { color: #46536a; font-size: 12px; font-weight: 650; }
+.agent-access-policy-copy > p { margin: 5px 0 0; color: #8390a6; font-size: 11px; line-height: 1.6; }
+.agent-access-policy > .ant-select { width: 100%; min-width: 0; }
+.agent-access-hint { grid-column: 1 / -1; display: flex; align-items: flex-start; gap: 6px; color: #8793a7; font-size: 11px; line-height: 1.6; }
+.agent-access-hint > svg { flex: 0 0 auto; margin-top: 2px; }
+.agent-access-groups { padding: 12px 14px; background: #f8f9fc; border: 1px solid #e8ecf3; border-radius: 10px; }
+.agent-access-group-head, .agent-access-group-head > div { display: flex; align-items: center; gap: 8px; }
+.agent-access-group-head { justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.agent-access-group-head strong { color: #526078; font-size: 12px; font-weight: 650; }
+.agent-access-group-head > div > span { color: #929cb0; font-size: 10px; }
+.agent-access-manage.ant-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 5px; color: #777ab8; font-size: 11px; }
+.agent-access-group-list { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+.agent-access-group-tag.ant-tag { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: auto; margin: 0; padding: 4px 9px; color: #69728f; background: #f0f2fa; border: 1px solid #e1e5f0; border-radius: 6px; font-size: 11px; line-height: 1.5; white-space: normal; overflow-wrap: anywhere; }
+.agent-access-group-tag > svg { flex: 0 0 auto; }
+.agent-access-group-tag.is-disabled { color: #939baa; background: #f1f2f5; border-color: #e4e7ed; }
+.agent-access-empty { margin: 10px 0 0; color: #8390a6; font-size: 11px; line-height: 1.6; }
+@media (max-width: 640px) { .agent-access-policy { grid-template-columns: minmax(0, 1fr); gap: 10px; } }

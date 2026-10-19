@@ -619,17 +619,7 @@ class PlatformRepository:
     async def save_agent(self, request: AgentWriteRequest, agent_id: str | None = None) -> dict[str, Any]:
         config = request.to_config(agent_id)
         new_id = UUID(agent_id) if agent_id else uuid4()
-        access_group_ids = list(dict.fromkeys(UUID(value) for value in request.access_group_ids))
-        if request.access_mode == "public" and access_group_ids:
-            raise ValueError("公开智能体不能关联访问权限组")
         async with self.pool.connection() as conn:
-            if access_group_ids:
-                groups = await conn.execute(
-                    "SELECT id FROM permission_groups WHERE id=ANY(%s) AND group_type='agent_access' AND enabled=true",
-                    (access_group_ids,),
-                )
-                if {row[0] for row in await groups.fetchall()} != set(access_group_ids):
-                    raise ValueError("只能关联已启用的智能体访问组")
             if agent_id:
                 current_result = await conn.execute(
                     "SELECT version FROM platform_agents WHERE id = %s FOR UPDATE",
@@ -640,6 +630,13 @@ class PlatformRepository:
                     raise KeyError("智能体不存在")
                 if request.expected_version is not None and current[0] != request.expected_version:
                     raise ValueError(f"配置版本冲突，当前版本为 {current[0]}")
+                if request.access_mode == "public":
+                    linked_groups = await conn.execute(
+                        "SELECT 1 FROM agent_access_groups WHERE agent_id=%s LIMIT 1",
+                        (new_id,),
+                    )
+                    if await linked_groups.fetchone():
+                        raise ValueError("请先在智能体访问权限组中移除此智能体，再设为所有用户可访问")
                 next_version = current[0] + 1
                 await conn.execute(
                     """
@@ -676,9 +673,6 @@ class PlatformRepository:
                     """,
                     (new_id, next_version, config.name, config.icon, config.description, UUID(config.model_id), _json(config.model_dump(mode="json"))),
                 )
-            await conn.execute("DELETE FROM agent_access_groups WHERE agent_id=%s", (new_id,))
-            for group_id in access_group_ids:
-                await conn.execute("INSERT INTO agent_access_groups(agent_id,group_id) VALUES (%s,%s)", (new_id, group_id))
             await conn.commit()
         result = await self.get_agent(str(new_id))
         assert result
@@ -1172,6 +1166,13 @@ class PlatformRepository:
                 await conn.execute("DELETE FROM agent_access_groups WHERE group_id=%s", (target,))
                 for agent_id in agent_ids:
                     await conn.execute("INSERT INTO agent_access_groups(agent_id,group_id) VALUES (%s,%s)", (agent_id, target))
+                if agent_ids:
+                    # Linking an Agent to an access group makes it restricted;
+                    # removing its last group never silently makes it public.
+                    await conn.execute(
+                        "UPDATE platform_agents SET access_mode='restricted' WHERE id=ANY(%s)",
+                        (agent_ids,),
+                    )
             for skill_id in skill_ids:
                 await conn.execute("INSERT INTO group_skills(group_id,skill_id) VALUES (%s,%s)", (target, skill_id))
             for mcp_id, tool_key in mcp_tools:

@@ -25,7 +25,8 @@ class _Result:
 
 class _Connection:
     def __init__(self, *, user_exists=True, group_rows=(), skill_rows=(), mcp_rows=(),
-                 current_department=None, enabled_department=True, enabled_roles=(), current_roles=()):
+                 current_department=None, enabled_department=True, enabled_roles=(), current_roles=(),
+                 agent_group_exists=False, existing_group_type="capability", published_agents=()):
         self.user_exists = user_exists
         self.group_rows = list(group_rows)
         self.skill_rows = list(skill_rows)
@@ -34,6 +35,9 @@ class _Connection:
         self.enabled_department = enabled_department
         self.enabled_roles = list(enabled_roles)
         self.current_roles = list(current_roles)
+        self.agent_group_exists = agent_group_exists
+        self.existing_group_type = existing_group_type
+        self.published_agents = list(published_agents)
         self.statements = []
         self.committed = False
 
@@ -43,7 +47,15 @@ class _Connection:
         if normalized == "SELECT 1 FROM permission_groups WHERE id=%s":
             return _Result((1,))
         if normalized == "SELECT group_type FROM permission_groups WHERE id=%s FOR UPDATE":
-            return _Result(("capability",))
+            return _Result((self.existing_group_type,))
+        if normalized == "SELECT version FROM platform_agents WHERE id = %s FOR UPDATE":
+            return _Result((3,))
+        if normalized == "SELECT 1 FROM agent_access_groups WHERE agent_id=%s LIMIT 1":
+            return _Result((1,) if self.agent_group_exists else None)
+        if normalized == "SELECT id FROM platform_agents WHERE id=ANY(%s) AND status='published'":
+            return _Result(many=self.published_agents)
+        if normalized == "SELECT id FROM permission_groups WHERE id=%s AND group_type='agent_access'":
+            return _Result((1,) if self.existing_group_type == "agent_access" else None)
         if normalized == "SELECT 1 FROM app_users WHERE id=%s":
             return _Result((1,) if self.user_exists else None)
         if normalized == "SELECT department_id FROM app_users WHERE id=%s":
@@ -168,6 +180,78 @@ class PermissionGroupMembershipTests(unittest.TestCase):
         self.assertIn("FROM user_permission_groups", query)
         self.assertIn("FROM department_permission_groups", query)
         self.assertIn("FROM role_permission_groups", query)
+
+    def test_agent_save_preserves_group_relationships(self):
+        class Config:
+            name, icon, description = "Agent", "✦", "desc"
+            model_id = str(uuid4())
+
+            @staticmethod
+            def model_dump(mode="json"):
+                return {}
+
+        class Request:
+            access_mode = "restricted"
+            expected_version = 3
+
+            @staticmethod
+            def to_config(agent_id):
+                return Config()
+
+        agent_id = uuid4()
+        connection = _Connection()
+        repository = self.repository(connection)
+        repository.get_agent = AsyncMock(return_value={"id": str(agent_id)})
+
+        result = self.run_async(repository.save_agent(Request(), str(agent_id)))
+
+        self.assertEqual(result["id"], str(agent_id))
+        queries = [query for query, _ in connection.statements]
+        self.assertFalse(any(query.startswith("DELETE FROM agent_access_groups") for query in queries))
+        self.assertFalse(any(query.startswith("INSERT INTO agent_access_groups") for query in queries))
+        self.assertTrue(connection.committed)
+
+    def test_agent_with_access_group_cannot_be_made_public_from_agent_editor(self):
+        class Request:
+            access_mode = "public"
+            expected_version = 3
+
+            @staticmethod
+            def to_config(agent_id):
+                raise AssertionError("policy validation should happen before config serialization")
+
+        # Save-agent normally serializes first; provide a minimal config object.
+        class Config:
+            name, icon, description = "Agent", "✦", "desc"
+            model_id = str(uuid4())
+
+            @staticmethod
+            def model_dump(mode="json"):
+                return {}
+
+        Request.to_config = staticmethod(lambda agent_id: Config())
+        connection = _Connection(agent_group_exists=True)
+        with self.assertRaisesRegex(ValueError, "先在智能体访问权限组中移除"):
+            self.run_async(self.repository(connection).save_agent(Request(), str(uuid4())))
+        self.assertFalse(connection.committed)
+        self.assertFalse(any(query.startswith("UPDATE platform_agents SET name") for query, _ in connection.statements))
+
+    def test_linking_agent_in_access_group_restricts_its_visibility(self):
+        group_id, agent_id = uuid4(), uuid4()
+        connection = _Connection(
+            existing_group_type="agent_access",
+            published_agents=[(agent_id,)],
+        )
+        repository = self.repository(connection)
+        repository.list_permission_groups = AsyncMock(return_value=[{"id": str(group_id)}])
+
+        self.run_async(repository.save_permission_group({
+            "name": "Private agents", "group_type": "agent_access", "agent_ids": [str(agent_id)],
+            "skill_ids": [], "mcp_tools": [], "enabled": True,
+        }, str(group_id)))
+
+        self.assertIn(("UPDATE platform_agents SET access_mode='restricted' WHERE id=ANY(%s)", ([agent_id],)), connection.statements)
+        self.assertTrue(connection.committed)
 
     def test_user_organization_saves_one_department_and_deduplicated_roles(self):
         user_id, department_id, role_id = uuid4(), uuid4(), uuid4()

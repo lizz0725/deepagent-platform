@@ -185,7 +185,8 @@ class McpConfig(BaseModel):
     args: list[str] = Field(default_factory=list)
     timeout_ms: int = Field(default=30_000, ge=1_000, le=300_000)
     headers: dict[str, str] = Field(default_factory=dict)
-    tools: dict[str, bool] = Field(default_factory=dict)
+    # Discovery stores tool metadata here; older records may use boolean switches.
+    tools: dict[str, dict[str, Any] | bool] = Field(default_factory=dict)
     enabled: bool = True
 
     @property

@@ -64,7 +64,7 @@ async def discover_many(
             allowed_for_server = (allowed_tools or {}).get(str(record["id"]), set())
             selected = [
                 tool for tool in tools
-                if enabled_tools.get(tool.name, True)
+                if enabled_tools.get(tool.name, True) is not False
                 and (allowed_tools is None or tool.name in allowed_for_server)
             ]
             all_tools.extend(selected)

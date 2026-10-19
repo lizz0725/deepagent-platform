@@ -624,3 +624,23 @@
   .authorization-surface { padding: 8px 12px 12px; }
   .authorization-toolbar .ant-input-affix-wrapper, .authorization-toolbar .ant-select { width: 100%; min-width: 0; }
 }
+
+/* Group type is communicated by an icon, a text label, and a muted color. */
+.authorization-panel .agent-access, .authorization-drawer .agent-access { --group-ink: #7461ab; --group-tint: #f4f0fc; --group-border: #e5dcf4; }
+.authorization-panel .capability, .authorization-drawer .capability { --group-ink: #408681; --group-tint: #edf7f5; --group-border: #d5eae5; }
+.authorization-group-label { display: inline-flex; align-items: baseline; gap: 7px; max-width: 100%; }
+.authorization-group-type { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; padding: 2px 5px; border-radius: 4px; color: var(--group-ink); background: var(--group-tint); font-size: 10px; font-weight: 500; line-height: 18px; }
+.authorization-group-type svg { align-self: center; }
+.authorization-group-name { min-width: 0; color: #596781; font-size: 12px; overflow-wrap: anywhere; }
+.authorization-tags .authorization-group-tag.ant-tag { max-width: 100%; padding: 3px 7px 3px 3px; background: #fff; border-color: var(--group-border); border-radius: 6px; }
+.authorization-inherited > div > small { margin-left: 0; }
+.authorization-type-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: -3px 0 14px; }
+.authorization-type-legend > span { display: inline-flex; align-items: center; gap: 5px; color: var(--group-ink); font-size: 11px; }
+.authorization-type-section { padding: 12px; border: 1px solid var(--group-border); border-radius: 10px; background: #fff; }
+.authorization-type-heading { display: flex; align-items: center; gap: 6px; color: var(--group-ink); }
+.authorization-type-heading > strong { font-size: 12px; font-weight: 600; }
+.authorization-type-heading > span { margin-left: auto; font-size: 11px; }
+.authorization-type-section > p { margin: 4px 0 10px; color: #8a96aa; font-size: 11px; }
+.authorization-type-section .ant-checkbox-wrapper { display: flex; align-items: center; margin-top: 6px; padding: 10px; background: var(--group-tint); border-color: transparent; }
+.authorization-type-section .ant-checkbox-wrapper-checked { border-color: var(--group-border); }
+.authorization-type-section .ant-checkbox-wrapper > span:last-child { min-width: 0; }

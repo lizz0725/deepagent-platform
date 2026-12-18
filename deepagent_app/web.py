@@ -25,12 +25,10 @@ from ag_ui_langgraph import LangGraphAgent
 from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
 from langgraph.errors import GraphRecursionError
 from langgraph.store.postgres import AsyncPostgresStore
-from langgraph.types import Command
 from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, Field, field_validator
 
 from .agent_runtime import AgentRuntimeManager
-from .agent_tools import Context
 from .model_factory import PROVIDER_CATALOG, list_provider_models, query_balance, test_model
 from .mcp_registry import check_and_persist_mcp
 from .platform_config import AgentWriteRequest, public_agent
@@ -68,20 +66,6 @@ class ChatRequest(BaseModel):
     thread_id: str | None = None
     agent_id: str | None = None
     message: str = Field(min_length=1, max_length=20_000)
-    thinking: bool = False
-
-
-class ApprovalRequest(BaseModel):
-    thread_id: str
-    approved: bool | None = None
-    decision: str | None = None
-    edited_action: dict[str, Any] | None = None
-    thinking: bool = False
-
-
-class QuestionResponse(BaseModel):
-    thread_id: str
-    answer: dict[str, Any]
     thinking: bool = False
 
 
@@ -1103,12 +1087,6 @@ async def _ensure_chat_binding(request: ChatRequest, user: dict[str, Any]) -> tu
     return thread_id, conversation, handle
 
 
-@app.post("/api/chat")
-async def chat(request: ChatRequest, user=Depends(_current_user)):
-    thread_id, _conversation_record, handle = await _ensure_chat_binding(request, user)
-    return _stream_response(handle.agent, {"messages": [{"role": "user", "content": request.message}]}, thread_id, user["id"], request.thinking)
-
-
 def _agui_message_text(message: Any) -> str:
     content = getattr(message, "content", "")
     if isinstance(content, str):
@@ -1206,16 +1184,6 @@ async def agui_chat(input_data: RunAgentInput, request: Request, user=Depends(_c
     )
 
 
-def _contains_summary_marker(value: Any) -> bool:
-    if isinstance(value, dict):
-        if value.get("lc_source") == "summarization":
-            return True
-        return any(_contains_summary_marker(item) for item in value.values())
-    if isinstance(value, (list, tuple)):
-        return any(_contains_summary_marker(item) for item in value)
-    return (getattr(value, "additional_kwargs", {}) or {}).get("lc_source") == "summarization"
-
-
 def _json_safe(value: Any) -> Any:
     """Convert LangChain values into data the browser can safely consume."""
     if value is None or isinstance(value, (str, int, float, bool)):
@@ -1250,93 +1218,6 @@ def _parse_tool_result(value: Any) -> Any:
     return _json_safe(value)
 
 
-def _tool_ui_event(name: str, args: dict[str, Any], result: Any) -> dict[str, Any] | None:
-    """Map explicit and built-in tool results to the React card registry."""
-    parsed = _parse_tool_result(result)
-    if isinstance(parsed, dict) and isinstance(parsed.get("ui"), dict):
-        ui = parsed["ui"]
-        return {"component": str(ui.get("component") or "result"), "props": _json_safe(ui.get("props") or {})}
-    tool_name = (name or "").lower()
-    if tool_name in {"read_file", "read_file_tool"}:
-        return {"component": "file-read", "props": {"path": args.get("file_path") or args.get("path") or "", "content": parsed}}
-    if tool_name in {"edit_file", "edit_file_tool", "write_file", "write_file_tool"}:
-        return {"component": "file-diff", "props": {"path": args.get("file_path") or args.get("path") or "", "old_string": args.get("old_string") or "", "new_string": args.get("new_string") or args.get("content") or "", "result": parsed}}
-    if tool_name in {"ls", "glob", "grep", "project_status", "add_numbers"}:
-        return {"component": "result", "props": {"title": name or "工具结果", "data": parsed}}
-    return None
-
-
-def _agent_error_payload(exc: Exception, interrupted: bool, thread_id: str) -> dict[str, Any]:
-    message = str(exc)
-    normalized = message.lower()
-    interrupt_failure = "pending interrupt" in normalized or "not addressed by resume" in normalized or "resume value" in normalized or ("interrupt" in normalized and "resume" in normalized)
-    return {"type": "error", "code": "interrupt_resume_failed" if interrupt_failure else "agent_run_failed", "retryable": not interrupted and not interrupt_failure, "thread_id": thread_id, "content": message}
-
-
-def _stream_response(agent: Any, payload: Any, thread_id: str, user_id: str, thinking: bool) -> StreamingResponse:
-    workspace_path = str(app.state.runtime.agents.workspace_for_user(user_id))
-
-    async def event_stream():
-        interrupted = False
-        summary_notified = False
-        seen_tool_calls: set[str] = set()
-        tool_states: dict[str, dict[str, Any]] = {}
-        progress_index = 0
-        try:
-            async for chunk in agent.astream(payload, config={"recursion_limit": 100, "configurable": {"thread_id": thread_id, "thinking": thinking}}, context=Context(user_id=user_id, thinking=thinking, workspace_path=workspace_path), stream_mode=["messages", "updates"], version="v2"):
-                if chunk.get("type") == "messages":
-                    message, metadata = chunk["data"]
-                    if _contains_summary_marker(metadata):
-                        continue
-                    if getattr(message, "type", None) == "AIMessageChunk":
-                        for call in getattr(message, "tool_call_chunks", []) or []:
-                            tool_id = call.get("id") or call.get("name") or f"tool-{len(tool_states) + 1}"
-                            if tool_id and tool_id not in seen_tool_calls:
-                                seen_tool_calls.add(tool_id)
-                                tool_states[tool_id] = {"name": call.get("name") or "工具调用", "args": ""}
-                                yield f"data: {json.dumps({'type':'tool','phase':'start','tool_id':tool_id,'name':call.get('name') or '工具调用'}, ensure_ascii=False)}\n\n"
-                            if tool_id:
-                                tool_states.setdefault(tool_id, {"name": call.get("name") or "工具调用", "args": ""})["args"] += call.get("args") or ""
-                        reasoning, text = _message_parts_from_message(message)
-                    elif getattr(message, "type", None) == "tool":
-                        tool_id = getattr(message, "tool_call_id", None) or getattr(message, "id", None) or f"result-{len(seen_tool_calls)}"
-                        result = _json_safe(message.content)
-                        state = tool_states.get(tool_id, {})
-                        tool_name = getattr(message, "name", None) or state.get("name") or "工具结果"
-                        args = _parse_tool_args(state.get("args", {}))
-                        yield f"data: {json.dumps({'type':'tool','phase':'result','tool_id':tool_id,'name':tool_name,'args':args,'content':result}, ensure_ascii=False, default=str)}\n\n"
-                        ui = _tool_ui_event(tool_name, args, result)
-                        if ui:
-                            yield f"data: {json.dumps({'type':'ui', **ui}, ensure_ascii=False, default=str)}\n\n"
-                        continue
-                    else:
-                        continue
-                    if reasoning and thinking:
-                        yield f"data: {json.dumps({'type':'reasoning','content':reasoning}, ensure_ascii=False)}\n\n"
-                    if text:
-                        yield f"data: {json.dumps({'type':'token','content':text}, ensure_ascii=False)}\n\n"
-                elif chunk.get("type") == "updates":
-                    update = chunk.get("data", {})
-                    if not summary_notified and _contains_summary_marker(update):
-                        summary_notified = True
-                        yield f"data: {json.dumps({'type':'ui','component':'summary','props':{'title':'上下文已整理','content':'已自动整理较早的对话内容'}}, ensure_ascii=False)}\n\n"
-                    if isinstance(update, dict) and update and not update.get("__interrupt__"):
-                        progress_index += 1
-                        yield f"data: {json.dumps({'type':'progress','step':progress_index,'label':'正在处理智能体步骤'}, ensure_ascii=False)}\n\n"
-                    interrupts = update.get("__interrupt__", []) if isinstance(update, dict) else []
-                    for interrupt in interrupts:
-                        value = getattr(interrupt, "value", interrupt)
-                        interrupted = True
-                        event_type = "question" if isinstance(value, dict) and value.get("type") == "question" else "approval"
-                        yield f"data: {json.dumps({'type':event_type,'thread_id':thread_id,'value':value}, ensure_ascii=False, default=str)}\n\n"
-            if not interrupted:
-                yield f"data: {json.dumps({'type':'done','thread_id':thread_id}, ensure_ascii=False)}\n\n"
-        except Exception as exc:
-            yield f"data: {json.dumps(_agent_error_payload(exc, interrupted, thread_id), ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(event_stream(), media_type="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
-
-
 async def _resume_agent(thread_id: str, user_id: str):
     conversation = await _conversation(thread_id, user_id)
     if not conversation:
@@ -1347,26 +1228,6 @@ async def _resume_agent(thread_id: str, user_id: str):
         return await app.state.runtime.agents.get(conversation["agent_id"], conversation["agent_version"], user_id=user_id)
     except Exception as exc:
         raise HTTPException(status_code=409, detail=f"会话运行时不可用：{exc}") from exc
-
-
-@app.post("/api/chat/question-resume")
-async def resume_question(request: QuestionResponse, user=Depends(_current_user)):
-    handle = await _resume_agent(request.thread_id, user["id"])
-    return _stream_response(handle.agent, Command(resume=request.answer), request.thread_id, user["id"], request.thinking)
-
-
-@app.post("/api/chat/resume")
-async def resume_chat(request: ApprovalRequest, user=Depends(_current_user)):
-    handle = await _resume_agent(request.thread_id, user["id"])
-    decision_type = request.decision or ("approve" if request.approved else "reject")
-    if decision_type not in {"approve", "edit", "reject"}:
-        raise HTTPException(status_code=422, detail="不支持的审批决策")
-    decision: dict[str, Any] = {"type": decision_type}
-    if decision_type == "edit":
-        if not request.edited_action or not request.edited_action.get("name"):
-            raise HTTPException(status_code=422, detail="编辑决策必须包含工具名和参数")
-        decision["edited_action"] = request.edited_action
-    return _stream_response(handle.agent, Command(resume={"decisions": [decision]}), request.thread_id, user["id"], request.thinking)
 
 
 if __name__ == "__main__":

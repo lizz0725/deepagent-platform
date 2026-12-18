@@ -9,7 +9,7 @@ from uuid import uuid4
 os.environ.setdefault("DEEPSEEK_API_KEY", "test-key")
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
-from deepagent_app.web import _agent_error_payload, _conversation_history_messages, _json_safe, _tool_ui_event  # noqa: E402
+from deepagent_app.web import app, _conversation_history_messages, _json_safe  # noqa: E402
 from deepagent_app.platform_repository import PlatformRepository, _decode  # noqa: E402
 
 
@@ -67,45 +67,17 @@ class FakeMigrationConnection:
 
 
 class UiProtocolTests(unittest.TestCase):
-    def test_explicit_agent_component_wins(self):
-        event = _tool_ui_event(
-            "render_ui",
-            {},
-            {"ui": {"component": "progress", "props": {"percent": 50}}},
-        )
-        self.assertEqual(event, {"component": "progress", "props": {"percent": 50}})
-
-    def test_file_tools_map_to_cards(self):
-        read = _tool_ui_event("read_file", {"file_path": "/notes.md"}, "hello")
-        self.assertEqual(read["component"], "file-read")
-        self.assertEqual(read["props"]["path"], "/notes.md")
-
-        diff = _tool_ui_event(
-            "edit_file",
-            {"file_path": "/notes.md", "old_string": "old", "new_string": "new"},
-            "updated",
-        )
-        self.assertEqual(diff["component"], "file-diff")
-        self.assertEqual(diff["props"]["new_string"], "new")
-
-    def test_read_only_tool_result_is_structured(self):
-        result = _tool_ui_event("ls", {"path": "/"}, '{"files": ["notes.md"]}')
-        self.assertEqual(result["component"], "result")
-        self.assertEqual(result["props"]["data"]["files"], ["notes.md"])
+    def test_only_agui_chat_endpoint_is_registered(self):
+        paths = {getattr(route, "path", None) for route in app.routes}
+        self.assertIn("/api/agui", paths)
+        self.assertNotIn("/api/chat", paths)
+        self.assertNotIn("/api/chat/resume", paths)
+        self.assertNotIn("/api/chat/question-resume", paths)
 
     def test_json_safe_removes_non_serializable_values(self):
         value = _json_safe({"items": (1, object())})
         self.assertEqual(value["items"][0], 1)
         self.assertIsInstance(value["items"][1], str)
-
-    def test_interrupt_resume_failures_are_not_retryable(self):
-        error = _agent_error_payload(
-            RuntimeError("Thread has 1 pending interrupt(s) not addressed by resume"),
-            interrupted=False,
-            thread_id="thread-1",
-        )
-        self.assertEqual(error["code"], "interrupt_resume_failed")
-        self.assertFalse(error["retryable"])
 
     def test_history_restores_structured_tool_cards(self):
         messages = _conversation_history_messages([

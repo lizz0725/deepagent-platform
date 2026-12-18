@@ -98,11 +98,12 @@ async (page) => {
   await changeSelect('传输方式', 'stdio')
   await page.getByLabel('Command', { exact: true }).fill('python')
   await page.getByLabel('Args', { exact: true }).fill('server.py --test')
+  await page.getByLabel('请求头（JSON）', { exact: true }).fill(JSON.stringify({ 'X-Test': 'preserve', Authorization: 'Bearer test-token' }, null, 2))
   await page.getByLabel('超时时间（毫秒）', { exact: true }).fill('45000')
   await page.getByRole('button', { name: '保存连接', exact: true }).click()
   await page.getByRole('button', { name: '详情', exact: true }).waitFor()
   payload = mutations.find(item => item.path === '/api/admin/mcps/mcp-test')?.body
-  assert(payload?.transport === 'stdio' && payload.command === 'python' && JSON.stringify(payload.args) === '["server.py","--test"]' && payload.timeout_ms === 45000 && payload.headers['X-Test'] === 'preserve', 'MCP selection or fields changed the connection schema')
+  assert(payload?.transport === 'stdio' && payload.command === 'python' && JSON.stringify(payload.args) === '["server.py","--test"]' && payload.timeout_ms === 45000 && payload.headers['X-Test'] === 'preserve' && payload.headers.Authorization === 'Bearer test-token', 'MCP selection or fields changed the connection schema or dropped saved headers')
   await page.goto(origin + appPath)
   await page.getByRole('button', { name: /输入框回归/ }).hover()
   const conversationTimeTooltip = page.getByRole('tooltip')

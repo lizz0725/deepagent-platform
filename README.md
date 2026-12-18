@@ -1,117 +1,192 @@
-# Deep Agent Demo
+# Deep Agent Platform
 
-一个使用国内 DeepSeek 模型、Deep Agents 本地工具和 LangChain 远程 MCP 的最小示例。
-模型初始化集中在 `models.py`，流式控制台封装在 `streaming.py`，其他模块可以直接 import 使用。
+<p align="center">
+  <strong>基于 Deep Agents · LangGraph · AG-UI · FastAPI · React 的企业级多智能体平台</strong>
+</p>
 
-## 初始化
+<p align="center">
+  <img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" />
+  <img alt="FastAPI" src="https://img.shields.io/badge/FastAPI-0.115%2B-009688?logo=fastapi&logoColor=white" />
+  <img alt="LangGraph" src="https://img.shields.io/badge/LangGraph-PostgresSaver%20%26%20Store-1C3C3C" />
+  <img alt="React" src="https://img.shields.io/badge/React-TypeScript%20%2B%20Ant%20Design-61DAFB?logo=react&logoColor=111" />
+  <img alt="AG-UI" src="https://img.shields.io/badge/Protocol-AG--UI%20SSE-6366F1" />
+  <img alt="PostgreSQL" src="https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white" />
+</p>
+
+Deep Agent Platform 是一个面向生产实践的多智能体管理与对话平台：提供**版本化 Agent 发布与会话锁定**、**分层 RBAC 权限与双层运行时能力门控**、**AG-UI 实时流式交互与 HITL 人工审批恢复**、**多厂商模型与 MCP / Skill 统一注册**，以及**用户级隔离 Workspace 与 PostgreSQL 跨会话长期记忆**。
+
+![Deep Agent Platform 系统架构全景](docs/images/hero-architecture.png)
+
+---
+
+## 核心能力一览
+
+| 能力域 | 核心特性 | 实现亮点 |
+|---|---|---|
+| **版本化 Agent 与会话锁定** | 草稿编辑、版本发布、历史清理、状态启停 | 新建对话绑定 `agent_id + agent_version + runtime_key`，整个会话生命周期策略稳定不变 |
+| **分层权限与运行时门控** | 用户 / 部门 / 角色 / 权限组、Agent 访问组与能力组分离 | 运行时取「用户有效授权 ∩ Agent 配置」，并通过 `CapabilityAuthorizationMiddleware` 隐藏并拦截越权调用 |
+| **AG-UI 流式交互与 HITL** | 实时 Markdown、工具卡片、子智能体进度、审批与提问中断 | 前端通过官方 `@ag-ui/client` 直连 `POST /api/agui`，审批/提问后用 `Command(resume=...)` 恢复同一 `thread_id` |
+| **多厂商模型与密钥托管** | DeepSeek、通义千问、智谱 GLM、Kimi、OpenAI 及兼容接口 | 支持后台模型拉取、连通性测试、余额查询；API Key 经服务端加密落库（`model_secrets.py`） |
+| **MCP 与 Skill 生态** | Streamable HTTP / SSE / stdio MCP 发现、SKILL.md 上传校验 | Skill 内容按只读方式挂载到 `/skills/`（`ReadOnlyBackend`），与可读写工作区隔离 |
+| **隔离沙箱与长期记忆** | 用户私有 `.deepagent-workspaces/<user_id>/` + `/memories/` | 通过 `CompositeBackend` 路由，将 `profile.md` 等长期记忆持久化到 `AsyncPostgresStore` |
+| **图表与结构化可视化** | ECharts（折线/面积/柱状/饼图/散点 + 时间轴）与 Mermaid | 前端严格 Schema 校验防注入，支持放大拖拽画布与原始数据表查看 |
+
+---
+
+## 架构与核心机制
+
+### 1. 分层权限与运行时双层能力门控
+
+平台将“**用户拥有哪些能力（Capability）**”与“**Agent 允许使用哪些能力（Tool Policy）**”解耦：用户可直接加入权限组，也可通过所属部门或角色间接继承并集；内置文件/命令工具则在 Agent 版本配置中独立控制（`auto` / `approval` / `disabled`）。
+
+![分层权限与运行时双层能力门控](docs/images/permission-model.png)
+
+更多权限表结构与边界约束见 [权限模型决策记录](docs/permission-model.md)。
+
+### 2. AG-UI 实时流式交互与 HITL 人工审批闭环
+
+高危文件写入/编辑/删除或需要补充澄清（`ask_user`）时，LangGraph 会自动挂起执行并保存 Checkpoint；前端渲染审批或结构化问答卡片，用户确认后直接沿原 `thread_id` 恢复推理。
+
+![AG-UI 实时流式交互与 HITL 人工审批闭环](docs/images/hitl-agui-flow.png)
+
+图表协议、渲染约束与 `visualization` Skill 启用方式见 [图表渲染说明](doc/visualization.md)。
+
+---
+
+## 项目结构
+
+```text
+deepagent-platform/
+├── deepagent_app/
+│   ├── web.py                  # FastAPI 主入口：用户/后台鉴权、资源 CRUD、AG-UI SSE 接口
+│   ├── agent_runtime.py        # 版本化 Agent 懒加载缓存、CapabilityAuthorizationMiddleware
+│   ├── agent_factory.py        # 统一 Deep Agent 构建逻辑（CLI / Web 共用）
+│   ├── agent_tools.py          # 本地工具（ask_user, render_ui, move_file 等）与记忆配置
+│   ├── model_factory.py        # 多厂商模型构造、模型列表拉取、连通性与余额检测
+│   ├── model_secrets.py        # 模型 API Key 服务端加解密（Fernet）
+│   ├── mcp_registry.py         # MCP 连接构建、工具发现与健康状态落库
+│   ├── platform_config.py      # Pydantic 声明式配置契约、摘要参数归一化、默认工具策略
+│   ├── platform_repository.py  # PostgreSQL 业务表初始化、版本化仓储与有效权限查询
+│   ├── read_only_backend.py    # /skills/ 只读存储后端封装
+│   ├── streaming.py            # CLI 控制台流式输出
+│   └── cli.py                  # 命令行入口与 --mcp-only 连通性测试
+├── frontend/
+│   ├── src/                    # React + TypeScript + Vite + Ant Design X 源码
+│   └── tests/                  # 前端单元测试与 Playwright 浏览器自动化测试
+├── skills/                     # 平台可管理的运行时 Skill（如 visualization, code-review 等）
+├── tests/                      # Python 后端单元测试（unittest）
+├── scripts/web-service.sh      # Web 服务安全启停脚本（PID + 命令行校验）
+├── docs/                       # 权限模型、UI 迁移、项目待办与架构图解
+├── doc/                        # PRD、实现计划、可视化说明等设计文档
+├── docker-compose.yml          # PostgreSQL 16 本地容器编排
+├── .env.example                # 环境变量模板
+└── requirements.txt            # Python 依赖清单
+```
+
+---
+
+## 快速开始
+
+### 1. 克隆项目与安装后端依赖
 
 ```bash
+git clone https://github.com/lizz0725/deepagent-platform.git
+cd deepagent-platform
+
 uv venv .venv --python python3
 uv pip install --python .venv/bin/python -r requirements.txt
 ```
 
-启动 PostgreSQL（Docker）：
+### 2. 配置环境变量
+
+复制模板文件并根据本地环境填写：
 
 ```bash
+cp .env.example .env
+```
+
+核心环境变量说明：
+
+| 变量名 | 说明 | 示例 / 默认值 |
+|---|---|---|
+| `POSTGRES_URI` | PostgreSQL 连接串 | `postgresql://deepagent:deepagent@localhost:5432/deepagent` |
+| `DEEPSEEK_API_KEY` | 默认模型或 CLI 模式所需 API Key | `your-deepseek-api-key-here` |
+| `ADMIN_USERNAME` | 首次启动自动初始化的管理员用户名 | `admin` |
+| `ADMIN_PASSWORD` | 首次启动自动初始化的管理员密码 | `change-this-admin-password` |
+| `DEEPAGENT_MODEL_SECRET_KEY` | 模型密钥加密主密钥（未设时本地自动生成到 `.runtime/`） | 建议生产环境显式配置 |
+
+### 3. 启动 PostgreSQL 与构建前端
+
+```bash
+# 启动 PostgreSQL 16
 docker compose up -d postgres
-# 查看状态
-docker compose ps
-# 停止服务（数据仍保留在 Docker volume）
-docker compose down
-```
 
-默认连接地址是 `postgresql://deepagent:deepagent@localhost:5432/deepagent`。
-也可以在 `.env` 中通过 `POSTGRES_URI` 覆盖。
-
-在 `.env` 中填写：
-
-```dotenv
-DEEPSEEK_API_KEY=你的真实DeepSeek_API_Key
-DEEPSEEK_MODEL=deepseek-chat
-```
-
-## 运行远程 MCP 连通性测试
-
-不需要 DeepSeek key：
-
-```bash
-.venv/bin/python -m deepagent_app.cli --mcp-only
-```
-
-## 运行 Web 对话页面
-
-先安装新增依赖并确保 PostgreSQL 已启动：
-
-```bash
-uv pip install --python .venv/bin/python -r requirements.txt
-docker compose up -d postgres
+# 构建前端静态资源（输出至 deepagent_app/static/app/）
 cd frontend && npm install && npm run build && cd ..
-scripts/web-service.sh start
 ```
 
-后续统一通过 `scripts/web-service.sh` 管理 Web 服务：`start`、`stop`、`restart`、`status`；查看日志使用 `scripts/web-service.sh logs`，持续跟踪使用 `scripts/web-service.sh logs -f`。脚本只会停止自己 PID 文件登记且命令行匹配的服务，不会强行终止其他占用端口的进程。日志和 PID 文件保存在被 Git 忽略的 `.runtime/` 目录中。
+### 4. 启动 Web 服务
 
-打开 <http://127.0.0.1:8000> 进入用户 Chat；打开 <http://127.0.0.1:8000/admin> 进入智能体配置后台。Chat 新建会话时必须先选择一个已发布 Agent，创建后会绑定 `agent_id + agent_version + runtime_key`，整个会话不可切换；“刷新运行时”只影响后续新会话。模型 API Key 在模型创建页面输入并由服务端加密保存，只有兼容旧配置时才需要 `env:变量名`；本地服务会自动生成 `.runtime/model-secret.key`，生产环境建议通过 `DEEPAGENT_MODEL_SECRET_KEY` 提供稳定的加密主密钥。调用需要审批的工具时，前端会展示批准/拒绝或补充信息卡片，并通过 LangGraph `Command(resume=...)` 继续同一个 `thread_id`。
-
-聊天页使用 React 与官方 `@ag-ui/client`，直接通过 AG-UI 协议连接 FastAPI 的 `/api/agui` 接口；不需要单独部署或启动 CopilotKit Runtime。会话、用户身份和 Agent 参数由 FastAPI 负责校验与隔离。
-
-## 运行交互式 Demo
+统一通过项目管理脚本启停 FastAPI 服务：
 
 ```bash
-# 使用默认用户和默认会话
-.venv/bin/python -m deepagent_app.cli
+scripts/web-service.sh start
+scripts/web-service.sh status
+```
 
-# 指定用户和会话
+启动完成后可访问：
+- **用户对话前台**：<http://127.0.0.1:8000/>
+- **管理配置后台**：<http://127.0.0.1:8000/admin>（使用 `.env` 中配置的管理员账号登录）
+
+---
+
+## 运维与 CLI 工具
+
+### Web 服务生命周期
+
+```bash
+scripts/web-service.sh start     # 启动服务（记录 PID 到 .runtime/）
+scripts/web-service.sh restart   # 重启服务
+scripts/web-service.sh status    # 检查进程与 HTTP 健康状态
+scripts/web-service.sh logs -f   # 实时追踪运行日志
+scripts/web-service.sh stop      # 仅停止由本脚本托管的进程
+```
+
+### 命令行交互与 MCP 连通性检查
+
+```bash
+# 仅测试 .mcp.json 中的远程 MCP 连通性（无需模型 API Key）
+.venv/bin/python -m deepagent_app.cli --mcp-only
+
+# 运行交互式命令行 Demo（支持 --user 与 --thread-id 隔离记忆与会话）
 .venv/bin/python -m deepagent_app.cli --user alice --thread-id alice-session-001
 ```
 
-启动后可以持续输入问题，Agent 会以 token 流式输出回答。输入 `/quit` 或 `/exit` 退出。
-`--user` 决定长期记忆 namespace，`--thread-id` 决定 checkpointer 的会话线程；同一个 thread ID 会恢复同一段对话上下文。
-当前使用 PostgreSQL 保存 checkpointer 和 store：固定 `thread_id` 保留同一会话上下文，程序重启后仍可恢复。长期记忆按 `user_id` 隔离，并拆分为 `/memories/profile.md`、`preferences.md`、`facts.md` 和 `conversation-summary.md` 多个 key。首次启动时会自动创建 LangGraph 所需的数据表。Web 版 Agent 使用用户隔离的 `FilesystemBackend` workspace：每个用户只能访问 `.deepagent-workspaces/<user_id>/`，并将 `/memories/` 与 `/skills/` 路由到 PostgreSQL Store；Agent 看到的仍是 `/notes.md` 这样的虚拟路径，不会暴露宿主机真实路径。
-
-Demo 包含：
-
-1. `project_status` 和 `add_numbers` 两个本地 LangChain 工具；
-2. `docs-langchain` 与 `reference-langchain` 两个远程 MCP 服务；
-3. 使用 `ChatDeepSeek` 驱动 `create_deep_agent`；
-4. 使用 PostgreSQL 持久化 checkpointer（会话状态）和 store（按 user_id 隔离的跨线程长期存储）；长期记忆按 profile、preferences、facts 和 conversation-summary 分文件保存。
-
-## 模块结构
-
-- `deepagent_app/models.py`：集中初始化和导出模型。
-- `deepagent_app/streaming.py`：命令行流式问答工具类。
-- `deepagent_app/agent_tools.py`：本地工具和记忆配置。
-- `deepagent_app/agent_factory.py`：统一创建 Deep Agent。
-- `deepagent_app/platform_config.py`、`platform_repository.py`：声明式平台配置与 PostgreSQL 仓储。
-- `deepagent_app/model_factory.py`、`mcp_registry.py`、`agent_runtime.py`：模型/MCP 资源解析、版本化 Agent 缓存和 `create_deep_agent()` 运行时构建。
-- `deepagent_app/cli.py`：命令行入口。
-- `deepagent_app/web.py`：FastAPI Web 后端、认证、资源管理、会话锁定和 SSE 对话接口。
-- `frontend/`：React + TypeScript + Vite 前端源码；构建产物输出到 `deepagent_app/static/app/`。
-- `.mcp.json`：项目级 `docs-langchain` 与 `reference-langchain` MCP 配置。
-- `.agents/skills/`：LangChain Skills 安装结果；项目内 `skills/` 是可由后台管理的运行时 Skill。
-- `docker-compose.yml`：启动本地 PostgreSQL，并通过 Docker volume 持久化数据。
-
-## PostgreSQL 管理
+### 数据库管理
 
 ```bash
-# 查看容器日志
 docker compose logs -f postgres
-# 进入 psql
 docker compose exec postgres psql -U deepagent -d deepagent
-# 删除容器和数据（谨慎）
-docker compose down -v
 ```
 
-## PostgreSQL 为什么适合这个项目
+---
 
-PostgreSQL 和 MySQL 都能做业务数据库；本项目选择 PostgreSQL 主要是因为 LangGraph 官方提供了成熟的 `PostgresSaver` 和 `PostgresStore`，可以直接保存复杂 JSON 状态和跨会话记忆。PostgreSQL 还拥有更强的 JSONB、事务、索引和扩展能力，后续接入向量检索或复杂查询更方便。MySQL 也完全可以用于业务系统，但在本项目中需要自行实现或寻找对应的 LangGraph 持久化适配层。
-
-## Chat 图表渲染
-
-Chat 页面支持 Mermaid 流程图和 ECharts 数据图表，包含趋势播放、时间滑块、原始数据表和历史回放。默认开发协作助手会加载项目内 `visualization` Skill；自定义 Agent 可在后台选择该 Skill 并发布。协议、启用方法和验收命令见 [图表渲染说明](doc/visualization.md)。
-
-## 仅测试 MCP
+## 自动化测试
 
 ```bash
-.venv/bin/python -m deepagent_app.cli --mcp-only
+# 后端单元测试
+.venv/bin/python -m unittest discover -s tests
+
+# 前端类型检查与单元测试（需要 Node.js 22.18+）
+cd frontend && npm run typecheck && npm test
 ```
+
+`frontend/package.json` 中同时提供了多项 Playwright 浏览器验收脚本（如 `test:chat:browser`、`test:interrupt:browser`、`test:ui:browser` 等）。
+
+---
+
+## 安全边界与演进规划
+
+- **密钥隔离**：模型 API Key 在服务端通过加密主密钥保护后再入库，接口不向浏览器回显明文凭证。
+- **沙箱与权限**：用户工作区按 `user_id` 独立隔离（`virtual_mode=True`），`/skills/` 只读挂载，敏感内置工具默认需要人工审批或禁用。
+- **后续演进**：当前正在规划加密存储 MCP 请求头敏感凭证、导出含图表图片的离线 Markdown 报告、以及历史会话中保留人工审核轨迹等能力，详见 [项目待办](docs/TODO.md)。

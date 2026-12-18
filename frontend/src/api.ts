@@ -17,25 +17,3 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   }
   return data as T
 }
-
-export async function streamResponse(path: string, body: Record<string, unknown>, onEvent: (event: any) => Promise<void> | void, signal?: AbortSignal) {
-  const response = await fetch(path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' }, body: JSON.stringify(body), signal })
-  if (!response.ok || !response.body) throw new Error((await response.text()) || '流式请求失败')
-  const reader = response.body.getReader(); const decoder = new TextDecoder(); let buffer = ''
-  const consume = async (block: string) => {
-    const data = block.split(/\r?\n/).filter((line) => line.startsWith('data:')).map((line) => line.slice(5).trimStart()).join('\n')
-    if (data && data !== '[DONE]') await onEvent(JSON.parse(data))
-  }
-  while (true) {
-    const { value, done } = await reader.read(); if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const blocks = buffer.split(/\r?\n\r?\n/); buffer = blocks.pop() || ''
-    for (const block of blocks) await consume(block)
-  }
-  buffer += decoder.decode()
-  if (buffer.trim()) await consume(buffer)
-}
-
-export async function streamChat(body: Record<string, unknown>, onEvent: (event: any) => Promise<void> | void) {
-  return streamResponse('/api/chat', body, onEvent)
-}
